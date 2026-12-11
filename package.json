@@ -67,7 +67,7 @@
   "publishConfig": {
     "registry": "https://registry.npmjs.org/"
   },
-  "packageManager": "pnpm@10.13.1",
+  "packageManager": "pnpm@11.22.0",
   "engines": {
     "node": ">=22.14.0"
   },

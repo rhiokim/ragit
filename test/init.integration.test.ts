@@ -98,11 +98,11 @@ describe("init command integration", () => {
     expect(summary.coverage.decisionRecords.status).toBe("sufficient");
   });
 
-  it("detects monorepo layout and plans workspace docs", async () => {
+  it.each(["pnpm@10.13.1", "pnpm@11.22.0"])("detects monorepo layout and plans workspace docs (%s)", async (packageManager) => {
     const temp = await mkdtemp(path.join(os.tmpdir(), "ragit-init-monorepo-"));
     git(temp, ["init"]);
     await writeFile(path.join(temp, "pnpm-workspace.yaml"), "packages:\n  - apps/*\n  - packages/*\n", "utf8");
-    await writeFile(path.join(temp, "package.json"), JSON.stringify({ packageManager: "pnpm@10.13.1" }, null, 2), "utf8");
+    await writeFile(path.join(temp, "package.json"), JSON.stringify({ packageManager }, null, 2), "utf8");
     await mkdir(path.join(temp, "apps", "web"), { recursive: true });
     await mkdir(path.join(temp, "packages", "editor"), { recursive: true });
     await writeFile(path.join(temp, "apps", "web", "README.md"), "# Web\n", "utf8");
