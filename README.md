@@ -145,7 +145,7 @@ RAGit still classifies, validates, ingests, and retrieves documents by canonical
 Requirements:
 
 - Node.js `22.14.0` or newer
-- pnpm `10.13.1` or newer
+- Repository-local development: pnpm `11.22.0` (pinned in `packageManager`)
 - Linux requires `libaio` (`sudo apt-get install libaio-dev` on Debian/Ubuntu)
 
 RAGit `2.0.0` is a major compatibility boundary: it raises the Node.js floor from `20.19.0` and declares only the native targets proved by the packed-package matrix. Stores created by registry `ragit@1.1.2` are covered by the candidate reopen-and-query gate without manifest or store-metadata rewrites.

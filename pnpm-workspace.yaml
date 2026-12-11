@@ -1,2 +1,8 @@
 packages:
   - "apps/*"
+
+# Preserve pnpm 10 default-deny build-script behavior explicitly in v11.
+allowBuilds:
+  '@zvec/zvec': false
+  esbuild: false
+  sharp: false
