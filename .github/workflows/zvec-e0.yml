@@ -1,0 +1,56 @@
+name: zvec E0 packed Windows candidate
+
+on:
+  push:
+    branches: [research/zvec-0.5-corrected-candidate]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Windows x64 Node ${{ matrix.node }}
+    runs-on: windows-2022
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22.14.0", "24.18.0"]
+    env:
+      EXPECTED_NODE: ${{ matrix.node }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          architecture: x64
+          package-manager-cache: false
+      - name: Prepare disposable source before installation
+        run: |
+          $work = New-Item -Type Directory -Path "$env:RUNNER_TEMP/e0"
+          node scripts/zvec-e0.mjs prepare $work.FullName
+      - name: Resolve candidate lock
+        working-directory: ${{ runner.temp }}/e0/build
+        run: pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts
+      - name: Clean install
+        working-directory: ${{ runner.temp }}/e0/build
+        run: pnpm install --frozen-lockfile
+      - run: node scripts/zvec-e0.mjs prebuild "$env:RUNNER_TEMP/e0"
+      - name: Build candidate
+        working-directory: ${{ runner.temp }}/e0/build
+        run: pnpm build
+      - name: Scan bundle, install tarball and exercise fresh CLI and MCP
+        run: node scripts/zvec-e0.mjs verify "$env:RUNNER_TEMP/e0"
+      - name: Check checkout
+        if: always()
+        run: git diff --exit-code HEAD
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e0-windows-x64-${{ matrix.node }}
+          path: ${{ runner.temp }}/e0/evidence
+          if-no-files-found: error
+          retention-days: 90
