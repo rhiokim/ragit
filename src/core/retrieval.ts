@@ -13,6 +13,7 @@ import { isRagitOperationalError, RagitOperationalError, type RagitErrorCode } f
 import {
   bootstrapCanonicalStoreAtPath,
   closeCanonicalStore,
+  ensureZvecRuntime,
   openCanonicalStoreWithContract,
   type CanonicalStore,
 } from "./store.js";
@@ -620,6 +621,7 @@ export const runUnifiedRetrieval = async (cwd: string, request: UnifiedRetrieval
   }
 
   if (selection !== null && embeddingProfile !== null) {
+    ensureZvecRuntime();
     try {
       const opened = await openStoreForRetrieval(retrievalRoot, embeddingProfile, request.executionPolicy);
       store = opened.store;

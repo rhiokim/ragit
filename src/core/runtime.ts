@@ -1,4 +1,7 @@
+import packageJson from "../../package.json";
+
 export const MINIMUM_NODE_VERSION = "22.14.0";
+export const ZVEC_VERSION = packageJson.optionalDependencies["@zvec/zvec"];
 export const SUPPORTED_ZVEC_TARGETS = ["darwin/arm64", "linux/arm64"] as const;
 
 export interface NodeRuntimeSupport {
@@ -90,6 +93,8 @@ export const assertRagitRuntime = (
     );
   }
   if (!support.platform.supported) {
-    throw new Error(zvecPlatformUnsupportedMessage(platform, arch));
+    const code = "ZVEC_PLATFORM_UNSUPPORTED";
+    const message = `${zvecPlatformUnsupportedMessage(platform, arch)} [${code}] @zvec/zvec@${ZVEC_VERSION} (Node ${nodeVersion})`;
+    throw Object.assign(new Error(message), { code });
   }
 };

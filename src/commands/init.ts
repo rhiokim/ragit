@@ -224,7 +224,6 @@ const applyBootstrap = async (
   const parsed = parseGuideBoundaries(agents.content ?? createTopologicalAgentsSeed());
   const index = buildGuideIndex(agents, parsed);
   const indexPath = await writeGuideIndex(root, index);
-  ensureZvecRuntime();
   const store = await bootstrapCanonicalStore(root, toEmbeddingContract(resolveEmbeddingProfile(config)), false);
   try {
     const docsAuthority = await reconcileDocs(root, { dryRun: false, ensureStructure: false });
@@ -269,6 +268,7 @@ export const runInit = async (cwd: string, options: InitOptions = {}): Promise<I
   const dryRun = Boolean(options.dryRun);
   const mergeExisting = options.mergeExisting ?? true;
   ensureInteractiveAvailable(interactive);
+  if (!dryRun) ensureZvecRuntime();
 
   const logStep = (index: number, message: string): void => {
     if (!quiet) {

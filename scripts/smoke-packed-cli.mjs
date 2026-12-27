@@ -1,14 +1,15 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 const rootDir = process.cwd();
-const installDir = await mkdtemp(path.join(os.tmpdir(), "ragit-pack-install-"));
+const installDir = await realpath(await mkdtemp(path.join(os.tmpdir(), "ragit-pack-install-")));
 const repositoryDir = await mkdtemp(path.join(os.tmpdir(), "ragit-pack-repo-"));
 let tarballPath = null;
 let mcpClient = null;
@@ -68,6 +69,60 @@ const assertMcpSuccess = (result, tool) => {
   }
 };
 
+const verifyZvecInstall = async () => {
+  const modules = path.join(installDir, "node_modules");
+  const manifest = path.join(modules, "ragit", "package.json");
+  const wrapper = "@zvec/zvec";
+  const native = `@zvec/bindings-${process.platform}-${process.arch}`;
+  const packed = JSON.parse(await readFile(manifest, "utf8"));
+  assertEqual(packed.optionalDependencies[wrapper], "0.2.1", "packed zvec pin");
+  const fromRagit = createRequire(manifest);
+  const fromWrapper = createRequire(fromRagit.resolve(wrapper));
+  const lock = JSON.parse(await readFile(path.join(installDir, "package-lock.json"), "utf8"));
+  for (const [name, loader] of [[wrapper, fromRagit], [native, fromWrapper]]) {
+    const key = "node_modules/" + name;
+    const matches = Object.keys(lock.packages).filter((entry) => entry.endsWith(key));
+    assertEqual(matches.join(","), key, `single top-level ${name} in clean npm install`);
+    const metadata = loader.resolve(name + "/package.json");
+    assertEqual(metadata, path.join(modules, name, "package.json"), name);
+    const { version } = JSON.parse(await readFile(metadata, "utf8"));
+    assertEqual(version, lock.packages[key].version, `${name} installed version`);
+    // The 0.2.1 wrapper declares ^0.2.0 for its native packages.
+    if (name === wrapper ? version !== "0.2.1" : !/^0\.2\.\d+$/.test(version)) {
+      throw new Error(`Unexpected ${name}@${version}`);
+    }
+    console.log(`${name}@${version} resolved at ${loader.resolve(name)}`);
+  }
+  return { wrapperDir: path.join(modules, wrapper), nativeEntry: fromWrapper.resolve(native) };
+};
+
+// Only mutate the disposable npm installation, after all positive smoke checks.
+const verifyZvecFailures = async (binPath, mcpBinPath, { wrapperDir, nativeEntry }) => {
+  const run = (file, args) => spawnSync(file, args, {
+    cwd: repositoryDir, encoding: "utf8", stdio: "pipe", timeout: 10000,
+  });
+  const checkFailure = (code) => {
+    for (const [file, args] of [[binPath, ["status"]], [mcpBinPath, []]]) {
+      const result = run(file, args);
+      if (result.error) throw result.error;
+      assertEqual(result.status, 1, code);
+      assertEqual(result.stdout, "", code);
+      for (const detail of [code, "@zvec/zvec@0.2.1", process.versions.node, `${process.platform}/${process.arch}`]) {
+        if (!result.stderr.includes(detail)) throw new Error(`Missing ${detail}: ${result.stderr}`);
+      }
+    }
+  };
+  await rename(nativeEntry, nativeEntry + ".disabled");
+  checkFailure("ZVEC_NATIVE_MISSING");
+  await writeFile(nativeEntry, "invalid native binary");
+  checkFailure("ZVEC_NATIVE_INCOMPATIBLE");
+  await rename(wrapperDir, wrapperDir + ".disabled");
+  checkFailure("ZVEC_WRAPPER_MISSING");
+  for (const file of [binPath, mcpBinPath]) {
+    assertEqual(run(file, ["--help"]).status, 0, "help without zvec");
+  }
+};
+
 try {
   const output = execFileSync("npm", ["pack", "--json"], {
     cwd: rootDir,
@@ -88,6 +143,7 @@ try {
   const binPath = path.join(installDir, "node_modules", ".bin", "ragit");
   const mcpBinPath = path.join(installDir, "node_modules", ".bin", "ragit-mcp");
   await access(mcpBinPath, constants.X_OK);
+  const zvecInstall = await verifyZvecInstall();
   const version = execFileSync(binPath, ["--version"], {
     cwd: rootDir,
     encoding: "utf8",
@@ -258,6 +314,7 @@ try {
   await mcpClient.close();
   mcpClient = null;
   assertEqual(stderrChunks.join(""), "", "packed MCP stderr");
+  await verifyZvecFailures(binPath, mcpBinPath, zvecInstall);
 
   console.log(`packed CLI and MCP smoke verified (${packSummary.version}; strict branch isolation; byte-preserving reads)`);
 } finally {
