@@ -1,11 +1,11 @@
 import { access, readFile, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
-import * as zvecBinding from "@zvec/zvec";
+import { createRequire } from "node:module";
 import type { ZVecCollection, ZVecFieldSchema, ZVecVectorSchema } from "@zvec/zvec";
 import { zeroVector } from "./embedding.js";
 import { resolveRagitPaths } from "./project.js";
-import { isZvecPlatformSupported, zvecPlatformUnsupportedMessage } from "./runtime.js";
+import { assertRagitRuntime, ZVEC_VERSION } from "./runtime.js";
 import { ChunkRecord, DocumentRecord, RagitConfig } from "./types.js";
 
 export {
@@ -16,21 +16,8 @@ export {
 } from "./runtime.js";
 export type { ZvecPlatformSupport } from "./runtime.js";
 
-const runtimeBinding = ((zvecBinding as typeof zvecBinding & { default?: typeof zvecBinding }).default ??
-  zvecBinding) as typeof zvecBinding;
-
-const {
-  ZVecCollectionSchema,
-  ZVecCreateAndOpen,
-  ZVecDataType,
-  ZVecIndexType,
-  ZVecInitialize,
-  ZVecLogLevel,
-  ZVecMetricType,
-  ZVecOpen,
-} = runtimeBinding;
-
-type ZVecCollectionSchemaInstance = InstanceType<typeof zvecBinding.ZVecCollectionSchema>;
+type ZvecBinding = typeof import("@zvec/zvec");
+type ZVecCollectionSchemaInstance = InstanceType<ZvecBinding["ZVecCollectionSchema"]>;
 
 const STORE_LAYOUT_VERSION = 1;
 const STORE_SCHEMA_VERSION = 2;
@@ -75,7 +62,7 @@ interface CanonicalStorePaths {
   chunksCollectionDir: string;
 }
 
-let runtimeInitialized = false;
+let runtimeBinding: ZvecBinding | undefined;
 
 const fileExists = async (target: string): Promise<boolean> => {
   try {
@@ -105,19 +92,33 @@ const resolveCanonicalStorePaths = (cwd: string, customStoreDir?: string): Canon
   };
 };
 
-export const ensureZvecRuntime = (): void => {
-  if (!isZvecPlatformSupported()) {
-    throw new Error(zvecPlatformUnsupportedMessage());
+export const ensureZvecRuntime = (): ZvecBinding => {
+  assertRagitRuntime();
+  if (runtimeBinding) return runtimeBinding;
+
+  const requireZvec = createRequire(import.meta.url);
+  const native = `@zvec/bindings-${process.platform}-${process.arch}`;
+  let code = "ZVEC_WRAPPER_MISSING";
+  try {
+    // 0.2.1 masks all native load errors. Resolve from the wrapper to support pnpm's layout.
+    const entry = requireZvec.resolve("@zvec/zvec");
+    code = "ZVEC_NATIVE_MISSING";
+    createRequire(entry).resolve(native);
+    code = "ZVEC_NATIVE_INCOMPATIBLE";
+    const binding: ZvecBinding = requireZvec("@zvec/zvec");
+    binding.ZVecInitialize({ logLevel: binding.ZVecLogLevel.ERROR });
+    runtimeBinding = binding;
+    return binding;
+  } catch (cause) {
+    const message = `[${code}] @zvec/zvec@${ZVEC_VERSION} (${native}, Node ${process.versions.node}, ${process.platform}/${process.arch}). ` +
+      "선택적 의존성을 포함하여 RAGit을 다시 설치해 주세요.";
+    throw Object.assign(new Error(message, { cause }), { code });
   }
-  if (runtimeInitialized) return;
-  ZVecInitialize({
-    logLevel: ZVecLogLevel.ERROR,
-  });
-  runtimeInitialized = true;
 };
 
-const buildDocumentSchema = (dimensions: number): ZVecCollectionSchemaInstance =>
-  new ZVecCollectionSchema({
+const buildDocumentSchema = (dimensions: number, binding: ZvecBinding): ZVecCollectionSchemaInstance => {
+  const { ZVecCollectionSchema, ZVecDataType, ZVecIndexType, ZVecMetricType } = binding;
+  return new ZVecCollectionSchema({
     name: "documents",
     vectors: {
       name: "embedding",
@@ -137,9 +138,11 @@ const buildDocumentSchema = (dimensions: number): ZVecCollectionSchemaInstance =
       { name: "hash", dataType: ZVecDataType.STRING, indexParams: { indexType: ZVecIndexType.INVERT } },
     ],
   });
+};
 
-const buildChunkSchema = (dimensions: number): ZVecCollectionSchemaInstance =>
-  new ZVecCollectionSchema({
+const buildChunkSchema = (dimensions: number, binding: ZvecBinding): ZVecCollectionSchemaInstance => {
+  const { ZVecCollectionSchema, ZVecDataType, ZVecIndexType, ZVecMetricType } = binding;
+  return new ZVecCollectionSchema({
     name: "chunks",
     vectors: {
       name: "embedding",
@@ -175,9 +178,11 @@ const buildChunkSchema = (dimensions: number): ZVecCollectionSchemaInstance =>
       { name: "searchPolicy", dataType: ZVecDataType.STRING, indexParams: { indexType: ZVecIndexType.INVERT } },
     ],
   });
+};
 
-const buildLegacyChunkSchema = (dimensions: number): ZVecCollectionSchemaInstance =>
-  new ZVecCollectionSchema({
+const buildLegacyChunkSchema = (dimensions: number, binding: ZvecBinding): ZVecCollectionSchemaInstance => {
+  const { ZVecCollectionSchema, ZVecDataType, ZVecIndexType, ZVecMetricType } = binding;
+  return new ZVecCollectionSchema({
     name: "chunks",
     vectors: {
       name: "embedding",
@@ -201,6 +206,7 @@ const buildLegacyChunkSchema = (dimensions: number): ZVecCollectionSchemaInstanc
       { name: "tokenCount", dataType: ZVecDataType.INT64, indexParams: { indexType: ZVecIndexType.INVERT } },
     ],
   });
+};
 
 const normalizeScalarSchema = (collection: ZVecCollection): string =>
   collection.schema
@@ -317,14 +323,15 @@ const openCanonicalStoreAtPath = async (
   customStoreDir?: string,
 ): Promise<CanonicalStore> => {
   const paths = resolveCanonicalStorePaths(cwd, customStoreDir);
-  ensureZvecRuntime();
+  const binding = ensureZvecRuntime();
+  const { ZVecCreateAndOpen, ZVecOpen } = binding;
   const meta = await readStoreMeta(paths.storeMetaPath);
   const documentsExists = await fileExists(paths.documentsCollectionDir);
   const chunksExists = await fileExists(paths.chunksCollectionDir);
   const hasCollections = documentsExists || chunksExists;
-  const documentsSchema = buildDocumentSchema(embedding.dimensions);
-  const chunksSchema = buildChunkSchema(embedding.dimensions);
-  const legacyChunkSchema = buildLegacyChunkSchema(embedding.dimensions);
+  const documentsSchema = buildDocumentSchema(embedding.dimensions, binding);
+  const chunksSchema = buildChunkSchema(embedding.dimensions, binding);
+  const legacyChunkSchema = buildLegacyChunkSchema(embedding.dimensions, binding);
 
   if (!hasCollections && !meta) {
     if (readOnly) {

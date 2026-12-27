@@ -30,6 +30,7 @@ import {
   bootstrapCanonicalStore,
   bootstrapCanonicalStoreAtPath,
   closeCanonicalStore,
+  ensureZvecRuntime,
   hasLegacyJsonStore,
   readCanonicalStoreMeta,
   type CanonicalStore,
@@ -278,6 +279,7 @@ export const runStatus = async (
   let collections: string[] = [];
   let schemaVersion: number | null = null;
   let stats: Record<string, unknown> | null = null;
+  ensureZvecRuntime();
   try {
     const { store, isolatedRoot } = await openStatusStore(
       cwd,

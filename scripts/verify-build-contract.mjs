@@ -1,4 +1,4 @@
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, readdir } from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
 
@@ -33,5 +33,16 @@ for (const entry of executableEntries) {
 
   await access(entryPath, constants.X_OK);
 }
+
+let external = false;
+for (const file of await readdir(distDir, { recursive: true })) {
+  if (!file.endsWith(".js")) continue;
+  const code = await readFile(path.join(distDir, file), "utf8");
+  if (/Collection\.prototype\.querySync\s*=|_internalQuery|Prebuilt binary not found|bundledJiebaDictDir|(?:from|import)\s*["']@zvec\/zvec["']/.test(code)) {
+    throw new Error(`dist/${file} contains bundled or eager zvec code.`);
+  }
+  if (/\brequireZvec\(["']@zvec\/zvec["']\)/.test(code)) external = true;
+}
+if (!external) throw new Error("Missing external zvec loader.");
 
 console.log("build contract verified");

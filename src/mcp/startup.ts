@@ -1,5 +1,6 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { resolveCwd } from "../commands/bootstrap.js";
+import { ensureZvecRuntime } from "../core/store.js";
 import { createRagitMcpServer } from "./server.js";
 
 export interface McpStartupOptions {
@@ -62,6 +63,7 @@ export const runMcpStdio = async (argv: string[]): Promise<void> => {
     return;
   }
   const cwd = await resolveCwd(options.cwd);
+  ensureZvecRuntime();
   const server = createRagitMcpServer({ cwd });
   await server.connect(new StdioServerTransport());
 };

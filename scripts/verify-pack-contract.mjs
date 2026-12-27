@@ -27,6 +27,9 @@ if (!packSummary || !Array.isArray(packSummary.files)) {
 }
 
 const packageJson = JSON.parse(await readFile(path.join(rootDir, "package.json"), "utf8"));
+if (packageJson.optionalDependencies?.["@zvec/zvec"] !== "0.2.1" || Object.hasOwn(packageJson.dependencies ?? {}, "@zvec/zvec")) {
+  throw new Error("The package must pin optional @zvec/zvec to 0.2.1.");
+}
 if (packageJson.bin?.["ragit-mcp"] !== "dist/mcp.js") {
   throw new Error("package.json must map ragit-mcp to dist/mcp.js.");
 }

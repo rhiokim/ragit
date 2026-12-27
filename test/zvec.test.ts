@@ -1,7 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { formatZvecPlatformSupport, getZvecPlatformSupport, isZvecPlatformSupported, zvecPlatformUnsupportedMessage } from "../src/core/zvec.js";
+import { ensureZvecRuntime, formatZvecPlatformSupport, getZvecPlatformSupport, isZvecPlatformSupported, zvecPlatformUnsupportedMessage } from "../src/core/zvec.js";
 
 describe("zvec platform support", () => {
+  it("reuses the initialized binding and still guards the cached path", () => {
+    const binding = ensureZvecRuntime();
+    expect(binding.ZVecOpen).toBeTypeOf("function");
+    expect(ensureZvecRuntime()).toBe(binding);
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    try {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      expect(() => ensureZvecRuntime()).toThrow(zvecPlatformUnsupportedMessage());
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
+
   it("recognizes supported targets", () => {
     const support = getZvecPlatformSupport("darwin", "arm64");
 

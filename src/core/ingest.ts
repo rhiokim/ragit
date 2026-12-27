@@ -48,6 +48,7 @@ import {
   bootstrapCanonicalStore,
   CanonicalStore,
   closeCanonicalStore,
+  ensureZvecRuntime,
   writeChunksToCanonicalStore,
   writeDocumentsToCanonicalStore,
 } from "./store.js";
@@ -866,6 +867,7 @@ export const runIngest = async (
   dependencies: RunIngestDependencies = {},
 ): Promise<IngestSummary> => {
   if (options.dryRun) return runIngestUnlocked(cwd, options, dependencies);
+  ensureZvecRuntime();
 
   const context = await resolveRepositoryContext(cwd);
   if (context.headSha === null) return runIngestUnlocked(context.gitRoot, options, dependencies);
