@@ -151,17 +151,33 @@ async function verify(report) {
     const bases = [join(process.env.USERPROFILE, "AppData", "Local", "Temp"), process.env.RUNNER_TEMP];
     assert.equal(bases[0][0].toUpperCase(), "C", "C: fixture base");
     assert.equal(bases[1][0].toUpperCase(), "D", "D: fixture base");
+    report.windowsPaths = [];
     for (const base of bases) {
-      assert.ok(existsSync(base), "fixture drive missing: " + base);
-      const parent = mkdtempSync(join(base, "ragit-v0-"));
-      const repo = join(parent, "space 한글", ...Array(4).fill("long-path-" + "x".repeat(45)), "fixture");
-      mkdirSync(repo, { recursive: true });
-      assert.ok(repo.length > 260, "long path fixture");
-      await smoke(join(ragit, "dist"), report, repo);
-      renameSync(repo, repo + "-renamed");
-      rmSync(parent, { recursive: true });
-      report.checks.push("Windows long unicode path and close-rename-delete " + base[0].toUpperCase() + ":");
+      const result = { drive: base[0].toUpperCase() + ":", status: "NOT TESTED" };
+      report.windowsPaths.push(result);
+      let parent;
+      try {
+        assert.ok(existsSync(base), "fixture drive missing: " + base);
+        parent = mkdtempSync(join(base, "ragit-v0-"));
+        const repo = join(parent, "space 한글", ...Array(4).fill("long-path-" + "x".repeat(45)), "fixture");
+        mkdirSync(repo, { recursive: true });
+        assert.ok(repo.length > 260, "long path fixture");
+        await smoke(join(ragit, "dist"), report, repo);
+        renameSync(repo, repo + "-renamed");
+        rmSync(parent, { recursive: true });
+        parent = undefined;
+        result.status = "PASS";
+      } catch (error) {
+        result.status = "FAIL";
+        result.error = String(error);
+      } finally {
+        if (parent) {
+          try { rmSync(parent, { recursive: true, force: true }); }
+          catch (error) { result.cleanupError = String(error); }
+        }
+      }
     }
+    assert.ok(report.windowsPaths.every(result => result.status === "PASS"), "Windows path checks failed");
   }
 }
 
