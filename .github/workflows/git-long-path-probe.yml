@@ -1,0 +1,27 @@
+name: Git Windows long-path isolated probe
+on:
+  push:
+    branches: [research/zvec-v0-compat]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24.18.0
+      - name: Run isolated Git probe
+        shell: pwsh
+        run: node scripts/git-long-path-probe.mjs "$env:RUNNER_TEMP/git-probe-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: git-windows-long-path-probe
+          path: ${{ runner.temp }}/git-probe-evidence
+          retention-days: 90
+          if-no-files-found: error
