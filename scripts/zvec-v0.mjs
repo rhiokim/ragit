@@ -48,6 +48,10 @@ function prepare() {
   save(reportPath, {
     sha: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID, target, node: process.versions.node,
     baseLockSha256: hash(join(root, "pnpm-lock.yaml")), checks: [],
+    windowsEnvironment: target === "win32/x64" ? {
+      longPathsPolicy: run(root, "reg.exe", ["query", "HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem", "/v", "LongPathsEnabled"]),
+      gitVersion: run(root, "git", ["--version"]),
+    } : undefined,
     scope: "V0 experimental 0.5.0; win32 allowlist only in disposable candidate; no product promotion.",
   });
 }

@@ -40,6 +40,17 @@ jobs:
       - name: Install Linux runtime dependency
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libaio-dev
+      - name: Enable Win32 long paths on disposable runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'
+          $before = (Get-ItemProperty -Path $key -Name LongPathsEnabled -ErrorAction SilentlyContinue).LongPathsEnabled
+          Write-Host "LongPathsEnabled before: $before"
+          New-ItemProperty -Path $key -Name LongPathsEnabled -PropertyType DWord -Value 1 -Force | Out-Null
+          $after = (Get-ItemProperty -Path $key -Name LongPathsEnabled).LongPathsEnabled
+          Write-Host "LongPathsEnabled after: $after"
+          if ($after -ne 1) { throw 'Could not enable Win32 long paths' }
       - name: Prepare isolated candidate
         run: |
           mkdir -p "$RUNNER_TEMP/v0"
