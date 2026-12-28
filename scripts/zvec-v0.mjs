@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, toNamespacedPath } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -187,7 +187,8 @@ async function verify(report) {
 
 async function smoke(dist, report, repo) {
   mkdirSync(repo, { recursive: true });
-  const git = (...args) => run(work, "git", ["-c", "core.longpaths=true", "-C", repo, ...args]);
+  const gitPath = process.platform === "win32" && repo.length > 260 ? toNamespacedPath(repo) : repo;
+  const git = (...args) => run(work, "git", ["-c", "core.longpaths=true", "-C", gitPath, ...args]);
   const cli = (...args) => {
     const result = JSON.parse(run(work, process.execPath, [join(dist, "cli.js"), ...args, "--cwd", repo]));
     assert.equal(result.ok, true);
