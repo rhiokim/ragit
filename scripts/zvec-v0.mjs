@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, toNamespacedPath } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -91,7 +91,8 @@ function inspect(dir) {
 }
 
 function run(cwd, file, args) {
-  return execFileSync(file, args, { cwd, encoding: "utf8", timeout: 120000, stdio: "pipe" }).trim();
+  const childCwd = process.platform === "win32" ? toNamespacedPath(cwd) : cwd;
+  return execFileSync(file, args, { cwd: childCwd, encoding: "utf8", timeout: 120000, stdio: "pipe" }).trim();
 }
 
 async function verify(report) {
@@ -197,7 +198,8 @@ async function smoke(dist, report, repo) {
   const { StdioClientTransport } = sdk("@modelcontextprotocol/sdk/client/stdio.js");
   const client = new Client({ name: "e0", version: "1.0.0" });
   const transport = new StdioClientTransport({
-    command: process.execPath, args: [join(dist, "mcp.js"), "--cwd", repo], cwd: repo, stderr: "pipe",
+    command: process.execPath, args: [join(dist, "mcp.js"), "--cwd", repo],
+    cwd: process.platform === "win32" ? toNamespacedPath(repo) : repo, stderr: "pipe",
   });
   report.mcpStderr = "";
   transport.stderr.on("data", chunk => { report.mcpStderr += chunk; });
