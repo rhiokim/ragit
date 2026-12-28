@@ -2,6 +2,9 @@ name: zvec V0 packed candidate
 on:
   push:
     branches: [research/zvec-v0-compat]
+    paths:
+      - .github/workflows/zvec-v0.yml
+      - scripts/zvec-v0.mjs
   workflow_dispatch:
 permissions:
   contents: read

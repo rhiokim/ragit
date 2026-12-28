@@ -15,6 +15,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24.18.0
+          package-manager-cache: false
       - name: Run isolated Git probe
         shell: pwsh
         run: node scripts/git-long-path-probe.mjs "$env:RUNNER_TEMP/git-probe-evidence"
