@@ -25,19 +25,22 @@ try {
       const config = join(parent, "gitconfig");
       writeFileSync(config, "[core]\n\tlongpaths = true\n");
       for (const size of [180, 250, 310]) {
-        for (const variant of ["plain", "cli", "global", "global-extended"]) {
+        for (const variant of ["plain", "cli", "global", "global-extended", "explicit", "explicit-extended"]) {
           const stem = join(parent, "space 한글", variant + "-" + size);
           let dir = stem;
           while (dir.length + 60 < size) dir = join(dir, "segment-" + "x".repeat(42));
           dir = join(dir, "x".repeat(Math.max(1, size - dir.length - 1)));
           mkdirSync(dir, { recursive: true });
-          const useGlobal = variant.startsWith("global");
+          const useGlobal = variant.startsWith("global") || variant.startsWith("explicit");
           const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: useGlobal ? config : join(parent, "missing-config") };
-          const path = variant === "global-extended" ? toNamespacedPath(dir) : dir;
-          const args = [...(variant === "cli" ? ["-c", "core.longpaths=true"] : []), "-C", path];
+          const path = variant.endsWith("-extended") ? toNamespacedPath(dir) : dir;
+          const args = variant.startsWith("explicit")
+            ? ["--git-dir", join(path, ".git"), "--work-tree", path]
+            : [...(variant === "cli" ? ["-c", "core.longpaths=true"] : []), "-C", path];
           const init = probe("git", [...args, "init", "-b", "main"], { cwd: parent, env });
           const verify = init.status === 0 ? probe("git", [...args, "rev-parse", "--show-toplevel"], { cwd: parent, env }) : null;
-          report.cases.push({ drive: base[0].toUpperCase(), length: dir.length, dir, variant, init, verify });
+          const status = verify?.status === 0 ? probe("git", [...args, "status", "--porcelain"], { cwd: parent, env }) : null;
+          report.cases.push({ drive: base[0].toUpperCase(), length: dir.length, dir, variant, init, verify, status });
         }
       }
     } finally {
