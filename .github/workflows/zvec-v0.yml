@@ -1,0 +1,68 @@
+name: zvec V0 packed candidate
+on:
+  push:
+    branches: [research/zvec-v0-compat]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  packed:
+    name: ${{ matrix.target }} Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, macos-latest, windows-2022]
+        node: ["22.14.0", "24.18.0"]
+        include:
+          - os: ubuntu-24.04-arm
+            target: linux/arm64
+          - os: macos-latest
+            target: darwin/arm64
+          - os: windows-2022
+            target: win32/x64
+    env:
+      EXPECTED_NODE: ${{ matrix.node }}
+      EXPECTED_TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - name: Install Linux runtime dependency
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libaio-dev
+      - name: Prepare isolated candidate
+        run: |
+          mkdir -p "$RUNNER_TEMP/v0"
+          node scripts/zvec-v0.mjs prepare "$RUNNER_TEMP/v0"
+      - name: Install exact candidate before building
+        working-directory: ${{ runner.temp }}/v0/build
+        run: |
+          pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts
+          pnpm install --frozen-lockfile
+      - name: Verify build inputs
+        run: node scripts/zvec-v0.mjs prebuild "$RUNNER_TEMP/v0"
+      - name: Build candidate
+        working-directory: ${{ runner.temp }}/v0/build
+        run: pnpm build
+      - name: Verify packed candidate
+        run: node scripts/zvec-v0.mjs verify "$RUNNER_TEMP/v0"
+      - name: Check checkout
+        if: always()
+        run: git diff --exit-code HEAD
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v0-${{ matrix.os }}-${{ matrix.node }}
+          path: ${{ runner.temp }}/v0/evidence
+          if-no-files-found: error
+          retention-days: 90
