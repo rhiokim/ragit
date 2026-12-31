@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { RagitOperationalError } from "./errors.js";
 import { resolveRagitPaths } from "./project.js";
@@ -191,6 +191,19 @@ export const acquireStoreWriteLock = async (
     const inspection = await inspectStoreWriteLock(cwd, dependencies);
     if (inspection.state === "stale") throw staleLockError(inspection);
     throw lockBusyError(inspection);
+  }
+  if (input.command !== "memory-wrap" && input.command !== "memory-promote") {
+    try {
+      await lstat(paths.memoryJournalPath);
+      throw new RagitOperationalError("MEMORY_RECOVERY_REQUIRED", "중단된 메모리 쓰기를 먼저 확인하세요.", {
+        details: {}, recovery: { command: "retry the interrupted memory wrap or promote before ingest" },
+      });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        await releaseStoreWriteLock(cwd, owner.token);
+        throw error;
+      }
+    }
   }
   return {
     path: paths.storeWriteLockPath,
