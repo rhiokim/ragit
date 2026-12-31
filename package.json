@@ -33,7 +33,7 @@
     "pack:smoke": "node scripts/smoke-packed-cli.mjs",
     "pack:upgrade-smoke": "node scripts/smoke-packed-upgrade.mjs",
     "benchmark:snapshot": "tsx scripts/benchmark-snapshot-selection.ts",
-    "benchmark:handoff:verify": "vitest run test/handoff-evaluation.integration.test.ts test/handoff-resume.integration.test.ts test/handoff-commit.integration.test.ts test/handoff-integrity.integration.test.ts test/handoff-readiness.integration.test.ts test/handoff-outcomes.integration.test.ts",
+    "benchmark:handoff:verify": "vitest run test/handoff-evaluation.integration.test.ts test/handoff-resume.integration.test.ts test/handoff-commit.integration.test.ts test/handoff-integrity.integration.test.ts test/handoff-readiness.integration.test.ts test/handoff-outcomes.integration.test.ts test/handoff-delivery.integration.test.ts test/handoff-receiver.integration.test.ts",
     "benchmark:retrieval": "tsx scripts/benchmark-retrieval.ts",
     "benchmark:retrieval:verify": "tsx scripts/benchmark-retrieval.ts --verify",
     "benchmark:retrieval:openai:verify": "tsx scripts/benchmark-retrieval.ts --verify --embedding-profile openai/text-embedding-3-small --thresholds benchmarks/retrieval/v1/thresholds-openai-text-embedding-3-small.json",
