@@ -30,7 +30,7 @@ import {
 } from "./memoryTypes.js";
 import { pendingSession, previewPromotionReplay, withMemoryWrite, type MemoryWrite } from "./memory-write.js";
 import { ensureRagitStructure } from "./project.js";
-import { budgetRecall, DEFAULT_RECALL_BUDGET, validateRecallBudget } from "./recall-budget.js";
+import { budgetRecall, DEFAULT_RECALL_BUDGET, measurePacket, validateRecallBudget } from "./recall-budget.js";
 import { runUnifiedRetrieval, type RetrievalExecutionPolicy } from "./retrieval.js";
 import { projectRetrievalHits } from "./output.js";
 import { RagitConfig, RetrievalHit } from "./types.js";
@@ -527,7 +527,7 @@ const projectDecision = (item: MemoryDecision, view: CliView): MemoryDecision =>
 export const projectRecallPacket = (packet: RecallPacket, view: CliView): Omit<RecallPacket, "retrievedHits" | "relatedDecisions"> & {
   retrievedHits: ReturnType<typeof projectRetrievalHits>;
   relatedDecisions: MemoryDecision[];
-} => ({
+} => measurePacket({
   ...packet,
   retrievedHits: projectRetrievalHits(packet.retrievedHits, view),
   relatedDecisions: packet.relatedDecisions.map((item) => projectDecision(item, view)),
@@ -539,6 +539,7 @@ export const formatRecallPacket = (packet: RecallPacket, view: CliView = "defaul
     "# ragit memory recall",
     `- goal: ${projected.goal}`,
     `- budget: ${projected.budget.used}/${projected.budget.limit}`,
+    `- serialized_bytes: ${projected.serializedBytes}`,
     `- evidence_scope: ${projected.evidence.scope}`,
     `- decision_review: ${projected.decisionReview.status}`,
     `- session_integrity: ${projected.sessionIntegrity}`,
@@ -942,7 +943,8 @@ const wrapSession = async (
 export const recallMemory = async (
   cwd: string,
   goal: string,
-  { budget = DEFAULT_RECALL_BUDGET, sessionId, executionPolicy, evidence }: {
+  { budget = DEFAULT_RECALL_BUDGET, sessionId, executionPolicy, evidence, maxBytes }: {
+    maxBytes?: number;
     evidence?: EvidenceBaseline;
     budget?: number;
     sessionId?: string;
@@ -999,7 +1001,7 @@ export const recallMemory = async (
   });
   const openLoops = working?.openLoops ?? [];
   const relatedDecisions = uniqueBy([...decisions.working, ...decisionHits], (item) => item.id);
-  const packet: Omit<RecallPacket, "budget"> = {
+  const packet: Omit<RecallPacket, "budget" | "serializedBytes"> = {
     decisionReview,
     evidence: { scope, headSha, fingerprint, changes },
     sessionIntegrity: !working ? "none" : verifiedId.test(working.latestSessionId ?? "") ? "verified" : "legacy",
@@ -1018,10 +1020,11 @@ export const recallMemory = async (
     warnings,
   };
   const sanitizedPacket = sanitizeStructuredValue(packet, "memory.recall");
-  const finalPacket = {
-    ...budgetRecall(sanitizedPacket.value, budget, sessionId),
+  const finalPacket = budgetRecall({
+    ...sanitizedPacket.value,
     redactionSummary: mergeRedactionSummaries(sanitizedGoal.summary, search.redactionSummary, sanitizedPacket.summary),
-  };
+  }, budget, maxBytes, value => Math.max(...(["minimal", "default", "full"] as const)
+    .map(view => projectRecallPacket(value, view).serializedBytes)));
   const formatted = formatRecallPacket(finalPacket);
   return {
     packet: finalPacket,

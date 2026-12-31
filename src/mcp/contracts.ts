@@ -16,7 +16,7 @@ import {
   type RagitErrorCategory,
   type RagitErrorPayload,
 } from "../core/errors.js";
-import { DEFAULT_RECALL_BUDGET, validateRecallBudget } from "../core/recall-budget.js";
+import { DEFAULT_RECALL_BUDGET, MAX_MCP_BUDGET, validateRecallBudget } from "../core/recall-budget.js";
 import { sanitizeKnowledgeText } from "../core/security.js";
 import { RAGIT_VERSION } from "../core/version.js";
 
@@ -49,7 +49,6 @@ const VIEW_SCHEMA = {
   enum: ["minimal", "default", "full"],
 } as const;
 
-const MAX_MCP_BUDGET = 32_000;
 
 export const RAGIT_MCP_TOOLS: Tool[] = [
   {
@@ -105,6 +104,7 @@ export const RAGIT_MCP_TOOLS: Tool[] = [
       properties: {
         goal: { type: "string", minLength: 1 },
         sessionId: { type: "string", pattern: RECALL_SESSION_ID_PATTERN },
+        maxBytes: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
         evidence: {
           type: "object", additionalProperties: false, required: ["scope", "headSha", "fingerprint"],
           properties: {

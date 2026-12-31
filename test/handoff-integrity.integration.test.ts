@@ -8,7 +8,8 @@ import { resolveRagitPaths } from "../src/core/project.js";
 import { runIngest } from "../src/core/ingest.js";
 import { reviewArtifacts, sessionMaterialize } from "../src/core/artifacts.js";
 import { eventLedgerFilePath, readLedgerEvents } from "../src/core/event-ledger.js";
-import { recallMemory, runMemoryWrap } from "../src/core/memory.js";
+import { formatRecallPacket, recallMemory, runMemoryWrap } from "../src/core/memory.js";
+import { normalizeMcpMemoryRecallInput } from "../src/mcp/contracts.js";
 
 const goal = "restore checkout";
 const input = (summary: string) => ({ goal, summary, constraints: ["keep receipts"], decisions: [],
@@ -112,6 +113,28 @@ it("T3.3 compares ADR versions before applying the content budget", async () => 
   expect((await recall()).decisionReview.status).toBe("unavailable");
 }, 60000);
 
+it.each(["가".repeat(50000), "const_x=".repeat(3000), '"\\'.repeat(10000)])("T3.4 bounds compact JSON without splitting items %#", async text => {
+  await wrap(text);
+  const p = await recall({ maxBytes: 4096 });
+  expect(p.summary === null).toBe(true);
+  expect(p.nextActions).toEqual(["retry"]);
+  expect(p.budget.omitted.summary).toBe(1);
+  for (const view of ["minimal", "default", "full"] as const) {
+    const projected = JSON.parse(formatRecallPacket(p, view).json);
+    expect(projected.serializedBytes).toBe(Buffer.byteLength(JSON.stringify(projected)));
+    expect(projected.serializedBytes).toBeLessThanOrEqual(4096);
+  }
+});
+
+it.each([31999, 32000, 32001])("T3.4 only advertises usable MCP retries at %s", async size => {
+  await wrap("word ".repeat(size - 5));
+  const packet = await recall({ budget: 2 });
+  expect(packet.budget.required).toBe(size);
+  expect(packet.budget.retry?.budget).toBe(Math.min(size, 32000));
+  expect(() => normalizeMcpMemoryRecallInput(packet.budget.retry)).not.toThrow();
+  if (size > 32000) expect(packet.budget.cliRetry?.budget).toBe(size);
+});
+
 it.each([1, 2])("T3.1 refuses to recreate a lost checkpoint before day %i", async day => {
   const payload = { ...input("first"), createdAt: "2026-10-01T01:00:00Z" };
   const a = await runMemoryWrap(cwd, payload);
@@ -161,6 +184,17 @@ it("T3.2 detects a review change before budgeting", async () => {
   expect((await recall(limited.budget.retry)).evidence.changes).toEqual(["candidates"]);
 });
 
+it("T3.4 rejects impossible or malformed caps and avoids repeating a capped retry", async () => {
+  for (const maxBytes of [null, false, "", "1", 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    expect(() => normalizeMcpMemoryRecallInput({ goal, maxBytes })).toThrow();
+  }
+  await expect(recall({ maxBytes: 1 })).rejects.toThrow(/maxBytes/);
+  await wrap("word ".repeat(32005));
+  const capped = await recall({ budget: 32000 });
+  expect(capped.budget.retry).toBeUndefined();
+  expect(capped.budget.cliRetry?.budget).toBe(capped.budget.required);
+});
+
 it("T3.2 detects a changed observation even when the stored source version is unchanged", async () => {
   const { artifactIds } = await capture(1);
   await runMemoryWrap(cwd, { ...input("save"), artifactRefs: artifactIds });
@@ -199,6 +233,42 @@ it("T3.3 respects CRLF policy without normalizing the committed bytes", async ()
   expect(packet.relatedDecisions.map(d => d.id)).toEqual(["windows"]);
   expect(packet.relatedDecisions[0].source?.hash).toBe(createHash("sha256").update(doc).digest("hex"));
 }, 30000);
+
+it("T3.4 retains small actions when the complete packet exceeds the cap by just one byte", async () => {
+  await wrap("x".repeat(2800));
+  const full = await recall({ maxBytes: 8000 });
+  for (const delta of [1, 200]) {
+    const bounded = await recall({ maxBytes: full.serializedBytes - delta });
+    expect(bounded.summary).toBeNull();
+    expect(bounded.constraints).toEqual(["keep receipts"]);
+    expect(bounded.nextActions).toEqual(["retry"]);
+    expect(bounded.serializedBytes).toBeLessThanOrEqual(full.serializedBytes - delta);
+  }
+});
+
+it("T3.4 spends freed units on smaller citations after a byte rejection", async () => {
+  await mkdir(file("docs/spec"), { recursive: true });
+  await writeFile(file("docs/spec/large.md"), "# checkout\ncheckout " + "x".repeat(6000));
+  await writeFile(file("docs/spec/small.md"), "# test\nquick checkout\n");
+  git("add", "docs");
+  git("commit", "-qm", "unit and byte limits");
+  await runIngest(cwd, { all: true });
+  const { packet } = await recallMemory(cwd, "checkout", { budget: 4, maxBytes: 2900 });
+  expect(packet.retrievedHits.map(hit => hit.path)).toEqual(["docs/spec/small.md"]);
+  expect(packet.budget.used).toBe(4);
+  expect(packet.serializedBytes).toBeLessThanOrEqual(2900);
+}, 30000);
+
+it("T3.4 keeps the small fields when retry metadata makes the summary unaffordable", async () => {
+  const goal = "resume checkout";
+  await runMemoryWrap(cwd, { ...input("x".repeat(570)), goal, constraints: ["stable"] });
+  for (const maxBytes of [1848, 1849, 1863]) {
+    const { packet } = await recallMemory(cwd, goal, { maxBytes });
+    expect(packet.constraints).toEqual(["stable"]);
+    expect(packet.nextActions).toEqual(["retry"]);
+    expect(packet.serializedBytes).toBeLessThanOrEqual(maxBytes);
+  }
+});
 
 it("T3.2 flags an expired working decision on retry even at the same HEAD", async () => {
   const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-01T01:00:00Z"));

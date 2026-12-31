@@ -27,6 +27,7 @@ export const selectContextHits = (
   hits: RetrievalHit[],
   budget: number,
   cost = (hit: RetrievalHit) => countContextTokens(hit.text),
+  reserve?: (hit: RetrievalHit) => boolean,
 ): ContextHitSelection => {
   if (!Number.isSafeInteger(budget) || budget <= 0) {
     throw new Error("context budget must be a positive safe integer");
@@ -54,6 +55,7 @@ export const selectContextHits = (
   let usedTokens = 0;
   const canFit = (tokens: number): boolean => usedTokens + tokens <= budget;
   const select = (candidate: { hit: RetrievalHit; tokens: number; sourceFamily: string }): void => {
+    if (reserve && !reserve(candidate.hit)) return;
     selected.push(candidate.hit);
     selectedCitationIds.add(candidate.hit.citation.id);
     usedTokens += candidate.tokens;

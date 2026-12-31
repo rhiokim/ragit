@@ -9,6 +9,7 @@ import {
   type ReadCommandOptions,
   type StatusReadCommandOptions,
 } from "../core/readCommands.js";
+import { RecallSizeError } from "../core/recall-budget.js";
 import { READ_ONLY_RETRIEVAL_POLICY } from "../core/retrieval.js";
 import { RAGIT_VERSION } from "../core/version.js";
 import {
@@ -110,6 +111,7 @@ export const executeRagitMcpTool = async ({
       : await dependencies.contextPack(cwd, normalized.input, options);
     return successToolResult(tool, cwd, executed.data, executed.warnings);
   } catch (error) {
+    if (error instanceof RecallSizeError) return invalidInputToolResult(tool, cwd);
     return executionFailureToolResult(tool, cwd, error);
   }
 };
