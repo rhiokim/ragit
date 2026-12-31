@@ -19,6 +19,8 @@ Prefer:
 ragit memory recall "resume auth flow" --view minimal --format json
 ```
 
+For a specific handoff, share the goal and the `sessionId` from the successful wrap. In the same checkout, pass that ID with `--session-id` or `--input -` JSON. Verify `latestSessionId` in the response before acting. Treat an explicit session error as a failed handoff.
+
 Check `budget.omitted` before acting. If progress, constraints, loops or next actions were omitted, repeat the same goal with `--budget` set to `budget.required` and `--view full`. Check warnings for excluded decisions. A larger budget cannot restore expired or superseded decisions.
 
 Use `query` instead when the user only wants snapshot-scoped retrieval with no working-memory continuity.

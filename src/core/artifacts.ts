@@ -1198,7 +1198,12 @@ export const searchArtifacts = async (
   };
 };
 
-export const loadRecallArtifacts = async (cwd: string, goal: string, head: string | null): Promise<ArtifactRecord[]> => {
+export const loadRecallArtifacts = async (
+  cwd: string,
+  goal: string,
+  head: string | null,
+  session?: { id: string; artifactRefs: string[] },
+): Promise<ArtifactRecord[]> => {
   const goalId = createGoalId(goal);
   const compatible = commitCompatibility(cwd, head);
   const reviewed: ArtifactRecord[] = [];
@@ -1213,9 +1218,14 @@ export const loadRecallArtifacts = async (cwd: string, goal: string, head: strin
       captured.push(artifact);
     }
   }
-  const latest = captured.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.sourceSessionId;
   const superseded = new Set(reviewed.flatMap((artifact) => artifact.supersedes));
-  return [...reviewed, ...captured.filter((artifact) => artifact.sourceSessionId === latest)]
+  const latest = captured.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.sourceSessionId;
+  const relevant = session
+    ? [...reviewed, ...captured].filter(
+        (artifact) => artifact.sourceSessionId === session.id || session.artifactRefs.includes(artifact.artifactId),
+      )
+    : [...reviewed, ...captured.filter((artifact) => artifact.sourceSessionId === latest)];
+  return relevant
     .filter((artifact) => !superseded.has(artifact.artifactId));
 };
 

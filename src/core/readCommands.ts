@@ -6,8 +6,10 @@ import { normalizeCliView } from "./cliContract.js";
 import {
   normalizeContextPackCommandInput,
   normalizeQueryCommandInput,
+  normalizeRecallCommandInput,
 } from "./commandInputs.js";
 import { packContext, projectContextPack } from "./context.js";
+import { projectRecallPacket, recallMemory } from "./memory.js";
 import { projectRetrievalHits } from "./output.js";
 import {
   searchKnowledge,
@@ -19,6 +21,7 @@ export interface ReadCommandDependencies {
   runStatus: typeof runStatus;
   searchKnowledge: typeof searchKnowledge;
   packContext: typeof packContext;
+  recallMemory: typeof recallMemory;
 }
 
 export interface ReadCommandOptions {
@@ -32,6 +35,7 @@ const defaultReadCommandDependencies: ReadCommandDependencies = {
   runStatus,
   searchKnowledge,
   packContext,
+  recallMemory,
 };
 
 export const createReadCommandExecutor = (
@@ -89,6 +93,20 @@ export const createReadCommandExecutor = (
       view,
       packet,
       data: projectContextPack(packet, view),
+      warnings: packet.warnings,
+    };
+  },
+
+  memoryRecall: async (cwd: string, value: unknown, options: ReadCommandOptions = {}) => {
+    const { goal, sessionId, budget } = normalizeRecallCommandInput(value);
+    const view = normalizeCliView(options.view, "default");
+    const { packet } = await dependencies.recallMemory(cwd, goal, {
+      sessionId, budget,
+    });
+    return {
+      view,
+      packet,
+      data: projectRecallPacket(packet, view),
       warnings: packet.warnings,
     };
   },

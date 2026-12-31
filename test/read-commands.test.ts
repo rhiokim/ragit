@@ -89,6 +89,7 @@ const createDependencies = () => {
     runStatus: vi.fn(async () => status),
     searchKnowledge: vi.fn(async () => queryResult),
     packContext: vi.fn(async () => packet),
+    recallMemory: vi.fn(),
   };
   return { dependencies, status };
 };

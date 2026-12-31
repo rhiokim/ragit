@@ -25,14 +25,16 @@ command_path: memory recall
 ## 기본 구문
 
 ```bash
-pnpm ragit memory recall <goal> \
-  [--budget <tokens>] [--view minimal|default|full] [--format text|json|both] \
+pnpm ragit memory recall [goal] \
+  [--input <path|->] [--session-id <id>] [--budget <tokens>] [--view minimal|default|full] [--format text|json|both] \
   [--cwd <path>]
 ```
 
 ## 인자와 옵션
 
 - `<goal>`: 다시 이어갈 작업 목표입니다.
+- `--input <path|->`는 저장소 안의 JSON 파일이나 표준 입력을 읽습니다.
+- `--session-id <id>`는 `memory wrap`이 반환한 ID의 세션을 복원합니다.
 - `--budget <tokens>`는 공백 기준 콘텐츠 예산입니다. 기본값은 1,200이며 양의 안전한 정수를 한 번만 지정합니다.
 - `--view minimal|default|full`: retrieval detail 투영 수준을 조절합니다.
 - `--format text|json|both`: 출력 형식을 선택합니다.
@@ -40,7 +42,7 @@ pnpm ragit memory recall <goal> \
 
 ## 입력/출력 계약
 
-- 입력은 positional 인자만 사용합니다.
+- 위치 인자로 목표를 지정하거나 `--input`에 JSON 객체를 전달합니다. JSON에는 `goal`과 선택 필드 `sessionId`, `budget`을 넣습니다. 두 입력 방식을 섞으면 오류가 발생합니다.
 - JSON 출력에는 `goal`, `summary`, `budget`, `constraints`, `openLoops`, `relatedDecisions`, `retrievedHits`, `nextActions`, `latestSessionId`, `sourceHeadSha`, `snapshotSha`, `snapshot`, `createdAt`, `warnings`가 포함됩니다.
 - `summary`는 선택된 작업의 진행 요약이며 일치하는 작업이 없으면 `null`입니다. `relatedDecisions`에는 명시적으로 저장한 결정과 ADR의 결정 섹션만 들어갑니다. 피드백과 실패 기록은 `retrievedHits`에서 종류(`artifactKind`)와 검토 상태(`artifactStatus`)를 확인할 수 있습니다.
 - `snapshot`은 시도한 ref, 확인 가능한 resolved SHA, selection mode, status, branch, detached state, dirty-worktree state를 보고합니다.
@@ -53,13 +55,19 @@ pnpm ragit memory recall <goal> \
 
 목표를 온전히 담을 수 없는 예산은 거부합니다. 진행 요약, 제약, 미해결 과제, 다음 행동, 결정, 문서 근거, 관찰 기록 순으로 살피며 남은 예산에 들어가는 항목만 담습니다. 긴 요약이 생략되면 `summary`도 `null`이 되므로 `budget.omitted.summary`를 확인하세요.
 
-`budget.used`는 화면용으로 줄이기 전의 작업 기억 문자열과 검색 결과의 제목 및 본문을 공백으로 나눠 계산합니다. 경고, 인용 메타데이터, 출력 형식은 제외합니다. `budget.omitted`는 필드별 생략 개수입니다. 전체 후보를 확인하려면 같은 목표에 `budget.required` 값을 `--budget`으로 지정하고 `--view full`을 사용하세요. 검색 건수 제한은 그대로 유지됩니다.
+`budget.used`는 화면용으로 줄이기 전의 작업 기억 문자열과 검색 결과의 제목 및 본문을 공백으로 나눠 계산합니다. 경고, 인용 메타데이터, 출력 형식은 제외합니다. `budget.omitted`는 필드별 생략 개수입니다. 전체 후보를 확인하려면 같은 목표와 세션 선택 옵션을 유지하고 `budget.required` 값을 `--budget`으로 지정하고 `--view full`을 사용하세요. 검색 건수 제한은 그대로 유지됩니다.
 
 ### 현재 적용할 결정 판별
 
 등록한 ID로만 관계를 판별합니다. `supersedes`는 이전 결정을 연쇄적으로 대체하고 `invalidates`는 지정한 결정을 무효화합니다. `dependsOn`의 모든 결정이 유효해야 합니다. 현재 시각이 `validFrom` 이상이고 `validUntil` 미만이어야 하며, 날짜만 쓰면 UTC 자정으로 해석합니다.
 
 검색 순위를 정하기 전에 현재 스냅샷의 ADR과 선택된 작업 기억을 확인합니다. 같은 ID의 ADR이 있으면 해당 ADR을 우선합니다. 중복 ID, 순환 관계, 유효하지 않은 기간, 누락된 의존성 때문에 제외한 결정은 경고에서 사유와 개수를 확인할 수 있습니다. 기존 스냅샷에 메타데이터를 반영하려면 해당 커밋에서 `ragit ingest --all`을 실행하세요.
+
+### 두 에이전트 간 인계
+
+같은 체크아웃의 에이전트끼리 목표와 `memory wrap`이 반환한 `sessionId`를 전달합니다. 받는 에이전트는 명령줄의 `--session-id` 또는 JSON의 `sessionId`로 그 세션을 요청합니다. 응답의 `latestSessionId`가 요청한 ID입니다. 현재 HEAD의 스냅샷을 검색하고, 로컬 근거는 그 세션에 연결된 항목만 포함합니다.
+
+요청한 기록이 없으면 `MEMORY_SESSION_NOT_FOUND`, 손상되면 `MEMORY_SESSION_INVALID`, 현재 목표나 커밋 계보와 맞지 않으면 `MEMORY_SESSION_INCOMPATIBLE`을 반환합니다. 세션 기록은 체크아웃의 로컬 상태에 저장됩니다.
 
 ## 대표 사용 예시
 

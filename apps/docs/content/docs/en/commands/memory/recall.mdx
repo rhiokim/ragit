@@ -25,14 +25,16 @@ Recall includes local artifacts from the same goal and commit history. It adds d
 ## Syntax
 
 ```bash
-pnpm ragit memory recall <goal> \
-  [--budget <tokens>] [--view minimal|default|full] [--format text|json|both] \
+pnpm ragit memory recall [goal] \
+  [--input <path|->] [--session-id <id>] [--budget <tokens>] [--view minimal|default|full] [--format text|json|both] \
   [--cwd <path>]
 ```
 
 ## Arguments And Options
 
 - `<goal>`: The task you want to resume.
+- `--input <path|->` reads JSON from a file inside the repository or from standard input.
+- `--session-id <id>` restores the session ID returned by `memory wrap`.
 - `--budget <tokens>` sets a whitespace-delimited content budget. Supply one positive safe integer. The default is 1,200.
 - `--view minimal|default|full`: Control how much retrieved detail is projected into the packet.
 - `--format text|json|both`: Choose text, JSON, or both.
@@ -40,7 +42,7 @@ pnpm ragit memory recall <goal> \
 
 ## Input And Output Contract
 
-- Input is positional only.
+- Supply a positional goal or `--input` with a JSON object containing `goal` and optional `sessionId` and `budget`. Put all domain options in one input form.
 - JSON output includes `goal`, `summary`, `budget`, `constraints`, `openLoops`, `relatedDecisions`, `retrievedHits`, `nextActions`, `latestSessionId`, `sourceHeadSha`, `snapshotSha`, `snapshot`, `createdAt`, and `warnings`.
 - `summary` gives the selected progress or `null` without matching work. `relatedDecisions` contains explicit working decisions and retrieved ADR decision sections. For feedback and failures, inspect `artifactKind` and `artifactStatus` in `retrievedHits`.
 - `snapshot` reports the attempted ref, resolved SHA when known, selection mode, status, branch, detached state, and dirty-worktree state.
@@ -53,13 +55,19 @@ pnpm ragit memory recall <goal> \
 
 The goal must fit intact. Recall then takes complete items that fit, in order of progress, constraints, open loops, next actions, decisions, document evidence and local observations. If progress is omitted, `summary` is also `null`. Check `budget.omitted.summary` to distinguish this case.
 
-`budget.used` counts whitespace-delimited units in working strings, decisions, hit titles and hit text before view formatting. Warnings, citation metadata and presentation are excluded. `budget.omitted` counts skipped items by field. Repeat with the same goal, `--budget` set to `budget.required` and `--view full` for the complete candidate set. The retrieval limit still applies.
+`budget.used` counts whitespace-delimited units in working strings, decisions, hit titles and hit text before view formatting. Warnings, citation metadata and presentation are excluded. `budget.omitted` counts skipped items by field. Repeat with the same goal and session selector, `--budget` set to `budget.required` and `--view full` for the complete candidate set. The retrieval limit still applies.
 
 ### Resolve active decisions
 
 Relationships use explicit IDs. `supersedes` retires earlier decisions along a replacement chain. `invalidates` withdraws the named decisions. Every `dependsOn` reference must be active. Recall evaluates the current time from `validFrom` inclusive to `validUntil` exclusive. A date without a time starts at UTC midnight.
 
 Recall checks the selected working state and all indexed ADRs before ranking. An ADR takes precedence over a local copy with the same ID. Warnings summarize exclusions such as duplicate IDs, cycles, invalid windows and missing prerequisites. To capture metadata for older snapshots, run `ragit ingest --all` at the relevant commit.
+
+### Hand off to another agent
+
+Send the goal and the `sessionId` returned by `memory wrap` to the receiving agent in the same checkout. The receiver can request it through `--session-id` or the JSON `sessionId` field. The selected ID appears in `latestSessionId`. Recall searches the current HEAD snapshot and includes local evidence linked to the selected session.
+
+An explicit request returns `MEMORY_SESSION_NOT_FOUND` for a missing record, `MEMORY_SESSION_INVALID` for a corrupt record or `MEMORY_SESSION_INCOMPATIBLE` for a goal or ancestry mismatch. Session records live in local checkout state.
 
 ## Examples
 

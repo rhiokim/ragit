@@ -334,6 +334,8 @@ The default budget is 1,200 whitespace-delimited content units. Recall reserves 
 
 Working decisions and indexed ADRs can declare `supersedes`, `invalidates`, `dependsOn`, `validFrom` and `validUntil`. Use stable IDs to connect decisions. Recall resolves these fields against the selected working state and exact snapshot at the current time. Re-ingest older snapshots with `ragit ingest --all` at their commits to capture ADR metadata.
 
+For an exact handoff in a shared checkout, give the receiving agent the goal and the `sessionId` returned by `memory wrap`. The receiver can use `memory recall <goal> --session-id <id> --format json`, or send the same fields to `memory recall --input -`. A missing session or a goal or commit mismatch produces a structured error. The snapshot evidence still follows the receiver’s HEAD.
+
 Run `pnpm benchmark:handoff:verify` to check [handoff accuracy, isolation and context size](benchmarks/handoff/v1/README.md) offline.
 
 ### Optional Agent / Automation
