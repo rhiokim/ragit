@@ -7,7 +7,7 @@ import { chunkSections, parseSections } from "./chunk.js";
 import { loadConfig } from "./config.js";
 import { cosineSimilarity, EmbeddingCacheMode, embedText, embedTexts, resolveEmbeddingProfile } from "./embedding.js";
 import { appendLedgerEvent, eventLedgerRepoPath } from "./event-ledger.js";
-import { getHeadSha, tryGetGitRoot } from "./git.js";
+import { commitCompatibility, getHeadSha, tryGetGitRoot } from "./git.js";
 import { chunkVersionId, toRepoPath } from "./identity.js";
 import type { IngestTransactionArtifactBinding } from "./ingest-transaction.js";
 import { maskSecrets } from "./mask.js";
@@ -1000,96 +1000,58 @@ export const buildArtifactIndexData = async (
   const config = await loadConfig(cwd);
   const allowArtifactEmbedding = canUseRemoteEmbedding(config, embeddingProfile, "artifact");
   const allowEvidenceEmbedding = canUseRemoteEmbedding(config, embeddingProfile, "evidence");
-  const chunkPlans: Array<{
-    artifact: ArtifactRecord;
-    pathValue: string;
-    sectionTitle: string;
-    text: string;
-    suffix: string;
-    targetScope: "session" | "harness" | "evidence";
-    chunkIds: string[];
-  }> = [];
+  const compatible = commitCompatibility(cwd, headSha);
   for (const artifact of artifacts) {
+    const anchor = artifact.boundHeadSha ?? artifact.sourceHeadSha ?? artifact.captureHeadSha;
+    if (artifact.bindingStatus !== "bound" || !anchor || !(await compatible(anchor))) continue;
     const repoPath = toRepoPath(cwd, pathForArtifact(cwd, artifact));
-    const chunkIds: string[] = [];
-    if (artifact.status === "reviewed" && artifact.bindingStatus !== "local_only") {
-      if (artifact.artifactScope === "session" && allowArtifactEmbedding) {
-        chunkPlans.push({
-          artifact,
-          pathValue: repoPath,
-          sectionTitle: artifact.title,
-          text: artifact.text,
-          suffix: "artifact",
-          targetScope: "session",
-          chunkIds,
-        });
-      }
-      if (artifact.artifactScope === "harness" && allowArtifactEmbedding) {
-        chunkPlans.push({
-          artifact,
-          pathValue: repoPath,
-          sectionTitle: artifact.title,
-          text: artifact.text,
-          suffix: "artifact",
-          targetScope: "harness",
-          chunkIds,
-        });
-      }
-    }
-    for (const evidence of artifact.evidenceRefs) {
-      if (!allowEvidenceEmbedding) continue;
-      chunkPlans.push({
-        artifact,
-        pathValue: `${repoPath}#evidence`,
-        sectionTitle: "Evidence",
-        text: evidence.excerpt,
-        suffix: evidence.evidenceId,
-        targetScope: "evidence",
-        chunkIds,
-      });
-    }
-    entries.push({
+    const entry: ArtifactManifestEntry = {
       artifactId: artifact.artifactId,
       artifactScope: artifact.artifactScope,
       kind: artifact.kind,
       tier: artifact.tier,
       status: artifact.status,
       path: repoPath,
-      chunkIds,
+      chunkIds: [],
       searchPolicy: artifact.searchPolicy,
       sourceSessionId: artifact.sourceSessionId,
       sourceHeadSha: artifact.sourceHeadSha,
       goalId: artifact.goalId,
       episodeId: artifact.episodeId,
       bindingStatus: artifact.bindingStatus,
-    });
+      updatedAt: artifact.updatedAt,
+    };
+    const addChunk = (chunk: ChunkRecord, target: keyof typeof chunkScopes, embed: boolean) => {
+      if (!embed) {
+        const { embedding: _embedding, ...local } = chunk;
+        (entry.keywordChunks ??= []).push(local);
+        return;
+      }
+      chunks.push(chunk);
+      entry.chunkIds.push(chunk.id);
+      chunkScopes[target].push(chunk.id);
+    };
+    if (artifact.status === "reviewed") {
+      addChunk(
+        artifactChunkRecord(artifact, repoPath, artifact.title, artifact.text, anchor, [], "artifact"),
+        artifact.artifactScope,
+        allowArtifactEmbedding,
+      );
+    }
+    for (const evidence of artifact.evidenceRefs) {
+      addChunk(
+        artifactChunkRecord(artifact, `${repoPath}#evidence`, "Evidence", evidence.excerpt, anchor, [], evidence.evidenceId),
+        "evidence",
+        allowEvidenceEmbedding,
+      );
+    }
+    entries.push(entry);
   }
-  const embeddings =
-    chunkPlans.length === 0
-      ? []
-      : await embedTexts(
-          chunkPlans.map((plan) => plan.text),
-          embeddingProfile,
-          { cwd, cacheMode },
-        );
-  for (const [index, plan] of chunkPlans.entries()) {
-    const artifactAnchorSha =
-      plan.artifact.boundHeadSha ??
-      plan.artifact.sourceHeadSha ??
-      plan.artifact.captureHeadSha ??
-      headSha;
-    const chunk = artifactChunkRecord(
-      plan.artifact,
-      plan.pathValue,
-      plan.sectionTitle,
-      plan.text,
-      artifactAnchorSha,
-      embeddings[index] ?? [],
-      plan.suffix,
-    );
-    chunks.push(chunk);
-    plan.chunkIds.push(chunk.id);
-    chunkScopes[plan.targetScope].push(chunk.id);
+  if (chunks.length > 0) {
+    const embeddings = await embedTexts(chunks.map((chunk) => chunk.text), embeddingProfile, { cwd, cacheMode });
+    for (const [index, chunk] of chunks.entries()) {
+      chunk.embedding = embeddings[index] ?? [];
+    }
   }
   for (const entry of entries) {
     entry.rebuildPayload = {
@@ -1236,29 +1198,23 @@ export const searchArtifacts = async (
   };
 };
 
-export const loadRecallArtifacts = async (cwd: string, goal: string): Promise<ArtifactRecord[]> => {
+export const loadRecallArtifacts = async (cwd: string, goal: string, head: string | null): Promise<ArtifactRecord[]> => {
   const goalId = createGoalId(goal);
-  const artifacts = await listArtifactRecords(cwd);
-  const reviewed = artifacts.filter(
-    (artifact) =>
-      artifact.goalId === goalId &&
-      artifact.status === "reviewed" &&
-      (artifact.artifactScope === "session" || artifact.artifactScope === "harness"),
-  );
-  const latestCapturedSessionId =
-    artifacts
-      .filter((artifact) => artifact.status === "captured" && ["feedback", "failure", "openLoop"].includes(artifact.kind))
-      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0]?.sourceSessionId ?? null;
-  const latestCaptured =
-    latestCapturedSessionId === null
-      ? []
-      : artifacts.filter(
-          (artifact) =>
-            artifact.status === "captured" &&
-            artifact.sourceSessionId === latestCapturedSessionId &&
-            ["feedback", "failure", "openLoop"].includes(artifact.kind),
-        );
-  return [...reviewed, ...latestCaptured];
+  const compatible = commitCompatibility(cwd, head);
+  const reviewed: ArtifactRecord[] = [];
+  const captured: ArtifactRecord[] = [];
+  for (const artifact of await listArtifactRecords(cwd, { statuses: ["captured", "reviewed"] })) {
+    if (artifact.goalId !== goalId) continue;
+    const source = artifact.boundHeadSha ?? artifact.sourceHeadSha ?? artifact.captureHeadSha;
+    if (!(await compatible(source))) continue;
+    if (artifact.status === "reviewed") {
+      reviewed.push(artifact);
+    } else if (artifact.sourceSessionId && ["feedback", "failure", "openLoop"].includes(artifact.kind)) {
+      captured.push(artifact);
+    }
+  }
+  const latest = captured.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.sourceSessionId;
+  return [...reviewed, ...captured.filter((artifact) => artifact.sourceSessionId === latest)];
 };
 
 export const countArtifactState = async (cwd: string): Promise<{

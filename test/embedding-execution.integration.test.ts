@@ -8,6 +8,7 @@ import { reviewArtifacts, searchArtifacts, sessionMaterialize } from "../src/cor
 import { defaultConfig, writeConfig } from "../src/core/config.js";
 import { runIngest } from "../src/core/ingest.js";
 import { ensureRagitStructure } from "../src/core/project.js";
+import { searchKnowledge } from "../src/core/retrieval.js";
 
 const ORIGINAL_ENV = {
   OPENAI_API_KEY: process.env.OPENAI_API_KEY,
@@ -147,6 +148,13 @@ Keep refresh token mutation outside snapshot writes.
       expect(calls).toBe(artifactSearchBefore + 1);
 
       await searchArtifacts(temp, "keep the output concise", "session", 3);
+      expect(calls).toBe(artifactSearchBefore + 1);
+
+      await reviewArtifacts(temp, {
+        updates: materialized.artifactIds.map((artifactId) => ({ artifactId, nextStatus: "retracted" })),
+      });
+      const pinned = await searchKnowledge(temp, "keep the output concise", { scope: "session", topK: 3 });
+      expect(pinned.hits[0]?.scoreBreakdown.mode).toBe("keyword");
       expect(calls).toBe(artifactSearchBefore + 1);
 
       const status = await runStatus(temp);

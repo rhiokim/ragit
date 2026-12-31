@@ -168,11 +168,27 @@ export const isAncestorCommit = async (cwd: string, ancestor: string, descendant
   }
 };
 
+// Source SHAs can come from local session files. Only accept full commit
+// IDs and fail closed when the source is missing from this repository.
+export const commitCompatibility = (cwd: string, head: string | null) => {
+  const cache = new Map<string, boolean>();
+  return async (source: string | null): Promise<boolean> => {
+    if (source === head) return true;
+    if (!head || !source || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(source)) return false;
+    const cached = cache.get(source);
+    if (cached !== undefined) return cached;
+    const compatible = await isAncestorCommit(cwd, source, head).catch(() => false);
+    cache.set(source, compatible);
+    return compatible;
+  };
+};
+
 export const listCommitAncestry = async (cwd: string, sha: string): Promise<string[]> =>
   splitLines(await execGit(cwd, ["rev-list", sha])).map((entry) => entry.toLowerCase());
 
 export const listChangedFilesBetween = async (cwd: string, base: string, target: string): Promise<string[]> => {
-  const output = await execGitRaw(cwd, ["diff", "--name-only", "-z", base, target]);
+  // A rename must invalidate the original path as well as index the new one.
+  const output = await execGitRaw(cwd, ["diff", "--no-renames", "--name-only", "-z", base, target]);
   return splitNullDelimited(output);
 };
 

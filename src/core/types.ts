@@ -523,7 +523,10 @@ export interface ArtifactManifestEntry {
   goalId: string | null;
   episodeId: string | null;
   bindingStatus: ArtifactBindingStatus;
+  updatedAt?: string;
   rebuildPayload?: ArtifactManifestRebuildPayload;
+  /** Local-only text for scoped retrieval when policy forbids embedding. */
+  keywordChunks?: Array<Omit<ChunkRecord, "embedding">>;
 }
 
 export interface ArtifactManifestRebuildPayload {

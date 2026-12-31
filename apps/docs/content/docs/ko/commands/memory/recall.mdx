@@ -6,7 +6,9 @@ command_path: memory recall
 
 ## 무엇을 하는 명령인가
 
-`memory recall`은 작업을 다시 이어가기 위해 필요한 패킷을 복원합니다. 현재 working memory에서 시작하고, 정확한 HEAD snapshot을 사용할 수 있을 때 `query`와 `context pack`이 쓰는 동일한 strict retrieval 결과와 goal에 맞는 recall 전용 artifact overlay를 덧붙입니다.
+`memory recall`은 요청한 목표에 맞는 작업 상태 한 건을 복원합니다. 현재 상태가 일치하지 않으면 경고를 표시하고 저장된 세션을 최신순으로 확인합니다. 출처 커밋이 현재 HEAD 또는 그 조상인 기록만 사용합니다. 커밋이 없는 저장소에서는 아직 연결되지 않은 기록을 사용할 수 있습니다.
+
+같은 목표와 커밋 계보에 속한 로컬 세션 기록을 함께 조회합니다. 정확한 HEAD 스냅샷이 있으면 문서 검색 결과도 포함합니다.
 
 ## 언제 쓰는가 / 언제 쓰지 않는가
 
@@ -64,7 +66,7 @@ pnpm ragit memory recall "resume auth flow" --view minimal --format json
 - `memory recall` 품질은 working memory 품질에 크게 의존합니다. wrap이 빈약하면 recall도 약해집니다.
 - 이 명령은 전체 세션 로그를 재생하지 않습니다. 의도적으로 선택된 패킷만 복원합니다.
 - Exact snapshot retrieval이 manifest/store 누락, invalid, incompatible, 반복된 repository movement 때문에 불가능하면 recall은 `snapshotSha: null`, `snapshot.status: unavailable`, operational error code가 포함된 warning을 반환합니다.
-- Degraded recall은 working memory와 reviewed artifact-derived content만 사용합니다. Embedding이나 canonical store 호출 없이 순위를 계산하며, 해당 hit를 snapshot-backed durable knowledge로 해석하면 안 됩니다.
+- 스냅샷을 사용할 수 없으면 같은 목표와 커밋 계보의 작업 기억, 검토된 기록, 최근 세션의 피드백·실패·미해결 과제를 사용합니다. 키워드로만 검색한 결과는 스냅샷 근거로 취급하지 마세요.
 - `query`와 `context pack`은 이 방식으로 degrade하지 않고 strict 상태를 유지합니다.
 
 ## 관련 명령

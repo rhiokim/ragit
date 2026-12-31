@@ -633,14 +633,18 @@ const runIngestUnlocked = async (
     for (const document of baseSnapshot.docs) {
       documentMap.set(document.id, document);
     }
+    // Artifact membership is rebuilt for the requested scope. Never inherit
+    // those chunks as durable documents on the next incremental ingest.
     for (const chunk of baseSnapshot.chunks) {
-      chunkEntries.set(chunk.id, chunk);
+      if (documentMap.has(chunk.documentId)) chunkEntries.set(chunk.id, chunk);
     }
   }
 
   const removedDocumentIds = new Set<string>(candidates.deletedDocumentIds);
-  for (const documentId of changedDocuments.keys()) {
-    removedDocumentIds.add(documentId);
+  // A changed file can be skipped by admission or type checks. Its previous
+  // version is still obsolete, even when there is no replacement to insert.
+  for (const file of processableFiles) {
+    removedDocumentIds.add(documentIdFromPath(toRepoPath(cwd, file)));
   }
 
   if (candidates.fullSnapshot) {
@@ -786,17 +790,9 @@ const runIngestUnlocked = async (
       {
         artifactEntries: artifactIndex.artifactEntries,
         chunkScopes: {
-          durable: Array.from(changedChunks.values())
-            .flat()
-            .map((chunk) => chunk.id)
-            .concat(
-              candidates.fullSnapshot
-                ? []
-                : Array.from(chunkEntries.values())
-                    .map((chunk) => chunk.id)
-                    .filter((id) => !artifactIndex.chunks.some((chunk) => chunk.id === id)),
-            )
-            .filter((value, index, items) => items.indexOf(value) === index),
+          durable: Array.from(chunkEntries.values())
+            .filter((chunk) => documentMap.has(chunk.documentId))
+            .map((chunk) => chunk.id),
           session: artifactIndex.chunkScopes.session,
           harness: artifactIndex.chunkScopes.harness,
           evidence: artifactIndex.chunkScopes.evidence,
