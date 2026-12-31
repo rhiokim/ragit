@@ -6,7 +6,8 @@ import { assertAllowedKeys, assertRepoRelativePathArray } from "./cliInput.js";
 import { CliView } from "./cliContract.js";
 import { loadArtifactRecord } from "./artifacts.js";
 import { CONFIG_PATH, defaultConfig, loadConfig } from "./config.js";
-import { canonicalDirectory, planCanonicalDoc, reconcileDocs } from "./doc-authority.js";
+import { decisionFrontmatter, decisionIdentifier, isDecisionSection, normalizeDecisionPolicy, policyKeys } from "./decision-policy.js";
+import { planCanonicalDoc, reconcileDocs } from "./doc-authority.js";
 import { appendLedgerEvent } from "./event-ledger.js";
 import { toRepoPath } from "./identity.js";
 import {
@@ -25,6 +26,7 @@ import {
 } from "./memoryTypes.js";
 import { withMemoryWrite, type MemoryWrite } from "./memory-write.js";
 import { ensureRagitStructure } from "./project.js";
+import { budgetRecall, DEFAULT_RECALL_BUDGET, validateRecallBudget } from "./recall-budget.js";
 import { runUnifiedRetrieval } from "./retrieval.js";
 import { projectRetrievalHits } from "./output.js";
 import { RagitConfig, RetrievalHit } from "./types.js";
@@ -155,11 +157,12 @@ const normalizeDecision = (value: unknown): MemoryDecision => {
     throw new Error("memory payload의 decisions 항목은 객체여야 합니다.");
   }
   const raw = value as Record<string, unknown>;
-  assertAllowedKeys(raw, ["id", "title", "summary", "rationale", "alternatives", "consequences", "relatedFiles"], "decisions[]");
+  assertAllowedKeys(raw, ["id", "title", "summary", "rationale", "alternatives", "consequences", "relatedFiles", ...policyKeys], "decisions[]");
   const title = asString(raw.title, "decisions[].title");
   const summary = asString(raw.summary, "decisions[].summary");
   return {
-    id: asOptionalString(raw.id) ?? stableId(title, summary),
+    ...normalizeDecisionPolicy(raw),
+    id: raw.id === undefined ? stableId(title, summary) : decisionIdentifier(raw.id),
     title,
     summary,
     rationale: asOptionalString(raw.rationale),
@@ -216,13 +219,14 @@ const normalizePromotionCandidate = (value: unknown): PromotionCandidate => {
       "milestones",
       "workBreakdown",
       "details",
+      ...(kind === "decision" ? policyKeys : []),
     ],
     "promotionCandidates[]",
   );
   const title = asString(raw.title, "promotionCandidates[].title");
   const summary = asString(raw.summary, "promotionCandidates[].summary");
   const base = {
-    id: asOptionalString(raw.id),
+    id: kind === "decision" && raw.id !== undefined ? decisionIdentifier(raw.id) : asOptionalString(raw.id),
     title,
     summary,
     tags: asStringArray(raw.tags, "tags"),
@@ -231,6 +235,7 @@ const normalizePromotionCandidate = (value: unknown): PromotionCandidate => {
     return {
       ...base,
       kind,
+      ...normalizeDecisionPolicy(raw),
       context: asOptionalString(raw.context),
       decision: asOptionalString(raw.decision),
       consequences: asStringArray(raw.consequences, "consequences"),
@@ -400,10 +405,10 @@ const fallbackDecisionTitle = (targetPath: string): string => {
     .join(" ");
 };
 
-const hitToDecision = (hit: RetrievalHit): MemoryDecision => ({
-  id: hit.chunkId,
+const hitToDecision = (hit: RetrievalHit, id: string): MemoryDecision => ({
+  id,
   title: fallbackDecisionTitle(hit.path),
-  summary: compactText(hit.text),
+  summary: hit.text,
 });
 
 const renderStringList = (title: string, items: string[]): string[] => {
@@ -428,7 +433,7 @@ const renderDecisions = (items: MemoryDecision[]): string[] => {
   if (items.length === 0) return ["## Related Decisions", "- 없음", ""];
   return [
     "## Related Decisions",
-    ...items.flatMap((item) => [`- ${item.title}`, `  ${compactText(item.summary, 240)}`]),
+    ...items.flatMap((item) => [`- ${item.title}`, `  ${item.summary}`]),
     "",
   ];
 };
@@ -471,6 +476,7 @@ export const formatRecallPacket = (packet: RecallPacket, view: CliView = "defaul
   const markdown = [
     "# ragit memory recall",
     `- goal: ${projected.goal}`,
+    `- budget: ${projected.budget.used}/${projected.budget.limit}`,
     `- latest_session: ${projected.latestSessionId ?? "none"}`,
     `- snapshot_status: ${projected.snapshot.status}`,
     `- snapshot_sha: ${projected.snapshotSha ?? "none"}`,
@@ -710,8 +716,13 @@ const wrapSession = async (
   };
 };
 
-export const recallMemory = async (cwd: string, goal: string): Promise<{ packet: RecallPacket; markdown: string; json: string }> => {
+export const recallMemory = async (
+  cwd: string,
+  goal: string,
+  { budget = DEFAULT_RECALL_BUDGET }: { budget?: number } = {},
+): Promise<{ packet: RecallPacket; markdown: string; json: string }> => {
   const sanitizedGoal = sanitizeKnowledgeText(goal, "memory.recall", "goal");
+  validateRecallBudget(sanitizedGoal.text, budget);
   await ensureRagitStructure(cwd);
   const config = await loadConfig(cwd);
   const paths = resolveMemoryPaths(cwd, config);
@@ -725,25 +736,20 @@ export const recallMemory = async (cwd: string, goal: string): Promise<{ packet:
     artifactOptions: {
       mode: "recall",
       goal,
+      loadWorkingState: (head, warnings) => selectWorkingState(cwd, paths, sanitizedGoal.text, head, warnings),
     },
   });
-  const retrievedHits = search.hits;
-  const warnings = [...search.warnings];
-  const working = await selectWorkingState(cwd, paths, sanitizedGoal.text, search.snapshot.resolvedSha, warnings);
-  const canonicalDecisionPrefix = `${canonicalDirectory(config, "adr")}/`;
-  const legacyDecisionPrefix = `${config.memory.corpus_dir.replace(/\\/g, "/")}/decisions/`;
-  const decisionHits = retrievedHits
-    .filter((hit) =>
-      hit.originType === "document" &&
-      hit.docType === "adr" &&
-      (hit.path.startsWith(canonicalDecisionPrefix) || hit.path.startsWith(legacyDecisionPrefix)) &&
-      !/^(readme|index|template)\.mdx?$/i.test(path.basename(hit.path)) &&
-      /^(decision|결정|의사결정)$/i.test(hit.sectionTitle.trim()),
-    )
-    .map(hitToDecision);
+  const { warnings, hits: retrievedHits } = search;
+  if (!search.recall) throw new Error("Recall 상태를 준비하지 못했습니다.");
+  const { working, decisions } = search.recall;
+  const decisionHits = retrievedHits.flatMap((hit) => {
+    if (hit.originType !== "document" || hit.docType !== "adr" || !isDecisionSection(hit.sectionTitle)) return [];
+    const node = decisions.indexed.get(hit.path);
+    return node && !decisions.excluded.has(hit.path) ? [hitToDecision(hit, node.id)] : [];
+  });
   const openLoops = working?.openLoops ?? [];
-  const relatedDecisions = uniqueBy([...(working?.decisions ?? []), ...decisionHits], (item) => item.id);
-  const packet: RecallPacket = {
+  const relatedDecisions = uniqueBy([...decisions.working, ...decisionHits], (item) => item.id);
+  const packet: Omit<RecallPacket, "budget"> = {
     goal: sanitizedGoal.text,
     summary: working?.summary ?? null,
     constraints: uniqueBy(working?.constraints ?? [], (item) => item),
@@ -760,7 +766,7 @@ export const recallMemory = async (cwd: string, goal: string): Promise<{ packet:
   };
   const sanitizedPacket = sanitizeStructuredValue(packet, "memory.recall");
   const finalPacket = {
-    ...sanitizedPacket.value,
+    ...budgetRecall(sanitizedPacket.value, budget),
     redactionSummary: mergeRedactionSummaries(sanitizedGoal.summary, search.redactionSummary, sanitizedPacket.summary),
   };
   const formatted = formatRecallPacket(finalPacket);
@@ -781,7 +787,7 @@ const renderDecisionDoc = (candidate: Extract<PromotionCandidate, { kind: "decis
   const consequenceLines = consequences.length > 0 ? consequences.map((item) => `- ${item}`).join("\n") : "- No recorded consequences yet.";
   return `---
 type: adr
-source_session: "${quoteFrontmatter(sourceSessionId ?? "")}"
+${decisionFrontmatter(candidate)}source_session: "${quoteFrontmatter(sourceSessionId ?? "")}"
 promoted_at: "${promotedAt}"
 ---
 # ADR: ${candidate.title}

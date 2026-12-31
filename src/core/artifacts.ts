@@ -1214,7 +1214,9 @@ export const loadRecallArtifacts = async (cwd: string, goal: string, head: strin
     }
   }
   const latest = captured.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.sourceSessionId;
-  return [...reviewed, ...captured.filter((artifact) => artifact.sourceSessionId === latest)];
+  const superseded = new Set(reviewed.flatMap((artifact) => artifact.supersedes));
+  return [...reviewed, ...captured.filter((artifact) => artifact.sourceSessionId === latest)]
+    .filter((artifact) => !superseded.has(artifact.artifactId));
 };
 
 export const countArtifactState = async (cwd: string): Promise<{

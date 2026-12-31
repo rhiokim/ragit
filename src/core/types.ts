@@ -401,6 +401,7 @@ export interface DocumentSection {
 }
 
 export interface DocumentRecord {
+  decision?: import("./decision-policy.js").IndexedDecision;
   id: string;
   versionId: string;
   path: string;

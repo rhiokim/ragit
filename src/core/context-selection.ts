@@ -23,7 +23,11 @@ export const contextSourceFamily = (hit: RetrievalHit): string => {
   return `${hit.citation.sourceType}:${sourceId}`;
 };
 
-export const selectContextHits = (hits: RetrievalHit[], budget: number): ContextHitSelection => {
+export const selectContextHits = (
+  hits: RetrievalHit[],
+  budget: number,
+  cost = (hit: RetrievalHit) => countContextTokens(hit.text),
+): ContextHitSelection => {
   if (!Number.isSafeInteger(budget) || budget <= 0) {
     throw new Error("context budget must be a positive safe integer");
   }
@@ -39,7 +43,7 @@ export const selectContextHits = (hits: RetrievalHit[], budget: number): Context
     seenCitations.add(hit.citation.id);
     uniqueCandidates.push({
       hit,
-      tokens: countContextTokens(hit.text),
+      tokens: cost(hit),
       sourceFamily: contextSourceFamily(hit),
     });
   }
