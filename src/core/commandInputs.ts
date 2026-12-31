@@ -1,4 +1,4 @@
-import { assertAllowedKeys, assertRepoRelativePathArray, assertSafeGlobText } from "./cliInput.js";
+import { assertAllowedKeys, assertNoControlCharacters, assertRepoRelativePathArray, assertSafeGlobText } from "./cliInput.js";
 import { RetrievalScope } from "./types.js";
 
 export interface QueryCommandInput {
@@ -15,6 +15,22 @@ export interface ContextPackCommandInput {
   at?: string;
   scope?: RetrievalScope;
 }
+
+export const RECALL_SESSION_ID_PATTERN = "^[A-Za-z0-9_-]{1,128}$";
+const recallSessionIdPattern = new RegExp(RECALL_SESSION_ID_PATTERN);
+
+export interface RecallCommandInput {
+  goal: string;
+  sessionId?: string;
+  budget?: number;
+}
+
+export const validateRecallSessionId = (value: unknown): string => {
+  if (typeof value !== "string" || !recallSessionIdPattern.test(value)) {
+    throw new Error("recall.sessionId 값은 유효한 세션 ID여야 합니다.");
+  }
+  return value;
+};
 
 export interface IngestCommandInput {
   all?: boolean;
@@ -109,6 +125,17 @@ export const normalizeContextPackCommandInput = (value: unknown): ContextPackCom
     budget: asOptionalPositiveSafeInteger(raw.budget, "context.budget"),
     at: raw.at === undefined ? undefined : asTrimmedString(raw.at, "context.at"),
     scope: asOptionalRetrievalScope(raw.scope, "context.scope"),
+  };
+};
+
+export const normalizeRecallCommandInput = (value: unknown): RecallCommandInput => {
+  const raw = asObject(value, "memory recall");
+  assertAllowedKeys(raw, ["goal", "sessionId", "budget"], "memory recall");
+  assertNoControlCharacters(raw, "memory recall");
+  return {
+    goal: asTrimmedString(raw.goal, "recall.goal"),
+    sessionId: raw.sessionId === undefined ? undefined : validateRecallSessionId(raw.sessionId),
+    budget: asOptionalPositiveSafeInteger(raw.budget, "recall.budget"),
   };
 };
 

@@ -102,6 +102,7 @@ export interface UnifiedArtifactRetrievalOptions {
   loadWorkingState?: (head: string | null, warnings: string[]) => Promise<WorkingMemoryState | null>;
   mode: "recall";
   goal?: string;
+  sessionId?: string;
 }
 
 export interface UnifiedRetrievalRequest {
@@ -330,8 +331,13 @@ const recencyWeight = (updatedAt?: string | null, asOf = Date.now()): number => 
   return Math.max(0.2, 1 - Math.min(ageDays / 30, 0.8));
 };
 
-const buildRecallArtifactCandidates = async (cwd: string, goal: string, head: string | null): Promise<ArtifactCandidate[]> => {
-  const artifacts = await loadRecallArtifacts(cwd, goal, head);
+const buildRecallArtifactCandidates = async (
+  cwd: string,
+  goal: string,
+  head: string | null,
+  session?: Parameters<typeof loadRecallArtifacts>[3],
+): Promise<ArtifactCandidate[]> => {
+  const artifacts = await loadRecallArtifacts(cwd, goal, head, session);
   return artifacts.map((artifact) => ({
     artifact,
     text: artifact.text,
@@ -584,6 +590,13 @@ export const runUnifiedRetrieval = async (cwd: string, request: UnifiedRetrieval
   }
 
   const config = await loadConfig(retrievalRoot);
+  let recall: UnifiedRetrievalResult["recall"];
+  if (request.artifactOptions?.loadWorkingState) {
+    const working = await request.artifactOptions.loadWorkingState(snapshot.resolvedSha, warnings);
+    const decisions = resolveDecisions(config, selection?.manifest.docs ?? [], working?.decisions ?? [], Date.now());
+    warnings.push(...decisions.warnings);
+    recall = { working, decisions };
+  }
   let embeddingProfile: ReturnType<typeof resolveEmbeddingProfile> | null = null;
 
   if (degradedError === null) {
@@ -628,13 +641,6 @@ export const runUnifiedRetrieval = async (cwd: string, request: UnifiedRetrieval
       };
     }
     const hits: RetrievalHit[] = [];
-    let recall: UnifiedRetrievalResult["recall"];
-    if (request.artifactOptions?.loadWorkingState) {
-      const working = await request.artifactOptions.loadWorkingState(snapshot.resolvedSha, warnings);
-      const decisions = resolveDecisions(config, selection?.manifest.docs ?? [], working?.decisions ?? [], Date.now());
-      warnings.push(...decisions.warnings);
-      recall = { working, decisions };
-    }
 
     if (selection !== null && store !== null && semanticContext !== null) {
       hits.push(
@@ -657,10 +663,12 @@ export const runUnifiedRetrieval = async (cwd: string, request: UnifiedRetrieval
     }
 
     if (request.artifactOptions?.mode === "recall") {
+      const sessionId = request.artifactOptions.sessionId;
       const candidates = await buildRecallArtifactCandidates(
         retrievalRoot,
         request.artifactOptions.goal ?? sanitizedQuery.text,
         snapshot.resolvedSha,
+        sessionId === undefined ? undefined : { id: sessionId, artifactRefs: recall?.working?.artifactRefs ?? [] },
       );
       const allowsArtifactEmbedding = semanticContext !== null &&
         canUseRemoteEmbedding(config, semanticContext.embeddingProfile, "artifact");

@@ -5,10 +5,12 @@ import { createHash } from "node:crypto";
 import { assertAllowedKeys, assertRepoRelativePathArray } from "./cliInput.js";
 import { CliView } from "./cliContract.js";
 import { loadArtifactRecord } from "./artifacts.js";
+import { validateRecallSessionId } from "./commandInputs.js";
 import { CONFIG_PATH, defaultConfig, loadConfig } from "./config.js";
 import { decisionFrontmatter, decisionIdentifier, isDecisionSection, normalizeDecisionPolicy, policyKeys } from "./decision-policy.js";
 import { planCanonicalDoc, reconcileDocs } from "./doc-authority.js";
 import { appendLedgerEvent } from "./event-ledger.js";
+import { RagitOperationalError } from "./errors.js";
 import { toRepoPath } from "./identity.js";
 import {
   MemoryDecision,
@@ -573,6 +575,56 @@ const selectWorkingState = async (
   return null;
 };
 
+const selectRequestedSession = async (
+  cwd: string,
+  paths: ResolvedMemoryPaths,
+  goal: string,
+  head: string | null,
+  sessionId: string,
+): Promise<WorkingMemoryState> => {
+  const errorOptions = {
+    details: { sessionId },
+    recovery: { command: "ragit describe memory recall" },
+  };
+  let content: string;
+  try {
+    content = await readFile(path.join(paths.sessionDir, `${sessionId}.json`), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new RagitOperationalError("MEMORY_SESSION_NOT_FOUND", "요청한 세션을 찾을 수 없습니다.", errorOptions);
+    }
+    throw new RagitOperationalError("MEMORY_SESSION_INVALID", "요청한 세션을 읽을 수 없습니다.", errorOptions);
+  }
+
+  let record: SessionWrapRecord;
+  try {
+    const { sessionId: storedId, ...saved } = JSON.parse(content);
+    if (storedId !== sessionId || saved.createdAt === undefined || saved.sourceHeadSha === undefined) {
+      throw new Error("Session metadata is incomplete or inconsistent.");
+    }
+    const input = normalizeSessionWrapInput(saved);
+    if (!input.createdAt) throw new Error("Session timestamp is missing.");
+    record = {
+      ...input,
+      sessionId,
+      artifactRefs: input.artifactRefs ?? [],
+      createdAt: input.createdAt,
+      sourceHeadSha: input.sourceHeadSha ?? null,
+    };
+  } catch {
+    throw new RagitOperationalError("MEMORY_SESSION_INVALID", "요청한 세션의 형식이 올바르지 않습니다.", errorOptions);
+  }
+  if (normalizeWhitespace(record.goal) !== normalizeWhitespace(goal) ||
+      !(await commitCompatibility(cwd, head)(record.sourceHeadSha))) {
+    throw new RagitOperationalError(
+      "MEMORY_SESSION_INCOMPATIBLE",
+      "요청한 세션이 목표 또는 현재 커밋 계보와 일치하지 않습니다.",
+      errorOptions,
+    );
+  }
+  return toWorkingState(record);
+};
+
 export const loadLatestSessionWrap = async (cwd: string): Promise<SessionWrapRecord | null> => {
   await ensureRagitStructure(cwd);
   const config = await loadConfig(cwd);
@@ -719,10 +771,11 @@ const wrapSession = async (
 export const recallMemory = async (
   cwd: string,
   goal: string,
-  { budget = DEFAULT_RECALL_BUDGET }: { budget?: number } = {},
+  { budget = DEFAULT_RECALL_BUDGET, sessionId }: { budget?: number; sessionId?: string } = {},
 ): Promise<{ packet: RecallPacket; markdown: string; json: string }> => {
   const sanitizedGoal = sanitizeKnowledgeText(goal, "memory.recall", "goal");
   validateRecallBudget(sanitizedGoal.text, budget);
+  if (sessionId !== undefined) validateRecallSessionId(sessionId);
   await ensureRagitStructure(cwd);
   const config = await loadConfig(cwd);
   const paths = resolveMemoryPaths(cwd, config);
@@ -736,7 +789,10 @@ export const recallMemory = async (
     artifactOptions: {
       mode: "recall",
       goal,
-      loadWorkingState: (head, warnings) => selectWorkingState(cwd, paths, sanitizedGoal.text, head, warnings),
+      sessionId,
+      loadWorkingState: (head, warnings) => sessionId === undefined
+        ? selectWorkingState(cwd, paths, sanitizedGoal.text, head, warnings)
+        : selectRequestedSession(cwd, paths, sanitizedGoal.text, head, sessionId),
     },
   });
   const { warnings, hits: retrievedHits } = search;
@@ -766,7 +822,7 @@ export const recallMemory = async (
   };
   const sanitizedPacket = sanitizeStructuredValue(packet, "memory.recall");
   const finalPacket = {
-    ...budgetRecall(sanitizedPacket.value, budget),
+    ...budgetRecall(sanitizedPacket.value, budget, sessionId),
     redactionSummary: mergeRedactionSummaries(sanitizedGoal.summary, search.redactionSummary, sanitizedPacket.summary),
   };
   const formatted = formatRecallPacket(finalPacket);

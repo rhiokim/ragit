@@ -4,11 +4,10 @@ import {
   formatRecallPacket,
   normalizePromotionBatchInput,
   normalizeSessionWrapInput,
-  projectRecallPacket,
   promoteMemory,
-  recallMemory,
   runMemoryWrap,
 } from "../core/memory.js";
+import { readCommandExecutor } from "../core/readCommands.js";
 
 export const runMemoryWrapCommand = async (
   cwd: string,
@@ -36,14 +35,13 @@ export const runMemoryWrapCommand = async (
 
 export const runMemoryRecallCommand = async (
   cwd: string,
-  goal: string,
+  value: unknown,
   format: CliFormat = "both",
   view: CliView = "default",
-  budget?: number,
 ): Promise<void> => {
-  const result = await recallMemory(cwd, goal, { budget });
-  const formatted = formatRecallPacket(result.packet, view);
-  const envelope = buildCliEnvelope("memory recall", cwd, projectRecallPacket(result.packet, view), result.packet.warnings);
+  const executed = await readCommandExecutor.memoryRecall(cwd, value, { view });
+  const formatted = formatRecallPacket(executed.packet, executed.view);
+  const envelope = buildCliEnvelope("memory recall", cwd, executed.data, executed.warnings);
   emitCliOutput({ envelope, format, text: formatted.markdown });
 };
 

@@ -11,6 +11,9 @@ export type RagitErrorCode =
   | "SNAPSHOT_MANIFEST_INVALID"
   | "SNAPSHOT_SCHEMA_UNSUPPORTED"
   | "SNAPSHOT_STORE_UNAVAILABLE"
+  | "MEMORY_SESSION_NOT_FOUND"
+  | "MEMORY_SESSION_INCOMPATIBLE"
+  | "MEMORY_SESSION_INVALID"
   | "INGEST_BASE_NOT_INDEXED"
   | "INGEST_BASE_NOT_ANCESTOR"
   | "INGEST_CANDIDATES_DIRTY"
@@ -65,6 +68,21 @@ export const RAGIT_ERROR_DEFINITIONS = {
   SNAPSHOT_STORE_UNAVAILABLE: {
     category: "not_ready",
     exitCode: 3,
+    retryable: false,
+  },
+  MEMORY_SESSION_NOT_FOUND: {
+    category: "not_ready",
+    exitCode: 3,
+    retryable: false,
+  },
+  MEMORY_SESSION_INCOMPATIBLE: {
+    category: "invalid_input",
+    exitCode: 2,
+    retryable: false,
+  },
+  MEMORY_SESSION_INVALID: {
+    category: "corrupt_or_incompatible",
+    exitCode: 4,
     retryable: false,
   },
   INGEST_BASE_NOT_INDEXED: {

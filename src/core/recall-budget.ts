@@ -25,7 +25,7 @@ const units = (item: unknown): number => {
   return Object.values(item).reduce((sum, entry) => sum + units(entry), 0);
 };
 
-export const budgetRecall = (packet: Omit<RecallPacket, "budget">, limit: number): RecallPacket => {
+export const budgetRecall = (packet: Omit<RecallPacket, "budget">, limit: number, sessionId?: string): RecallPacket => {
   const goalUnits = countContextTokens(packet.goal);
   const budget: RecallBudget = { limit, used: goalUnits, required: goalUnits, omitted: {} };
   const take = (field: Field, value: unknown) => {
@@ -66,7 +66,8 @@ export const budgetRecall = (packet: Omit<RecallPacket, "budget">, limit: number
   const warnings = [...packet.warnings];
   if (Object.keys(budget.omitted).length) {
     const missing = Object.entries(budget.omitted).map(([field, count]) => `${field}=${count}`).join(", ");
-    warnings.push(`Recall 예산으로 생략한 항목(${missing})을 보려면 같은 목표로 --budget ${budget.required} --view full 옵션을 사용하세요.`);
+    const selection = sessionId === undefined ? "" : `--session-id ${sessionId} `;
+    warnings.push(`Recall 예산으로 생략한 항목(${missing})을 보려면 같은 목표로 ${selection}--budget ${budget.required} --view full 옵션을 사용하세요.`);
   }
   return { ...packet, summary, constraints, openLoops, nextActions, relatedDecisions, retrievedHits, budget, warnings };
 };

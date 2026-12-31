@@ -812,10 +812,12 @@ const COMMAND_SPECS: CommandDescribeSpec[] = [
     stability: "read-only",
     mutating: false,
     supportsDryRun: false,
-    supportsRawJsonInput: false,
-    outputSchemaSummary: ["goal", "summary", "budget", "snapshot", "constraints", "openLoops", "relatedDecisions", "retrievedHits", "nextActions", "redactionSummary"],
-    arguments: [{ name: "goal", type: "string", required: true, description: "복원할 목표" }],
+    supportsRawJsonInput: true,
+    outputSchemaSummary: ["goal", "summary", "latestSessionId", "sourceHeadSha", "budget", "snapshot", "constraints", "openLoops", "relatedDecisions", "retrievedHits", "nextActions", "redactionSummary"],
+    arguments: [{ name: "goal", type: "string", required: false, description: "--input을 사용하지 않을 때 필요한 목표" }],
     options: [
+      { name: "--input", type: "path", description: "goal, sessionId, budget을 받는 JSON 파일 또는 -" },
+      { name: "--session-id", type: "string", description: "이 목표와 호환되는 작업 세션을 ID로 선택" },
       { name: "--budget", type: "number", description: "공백 구분 콘텐츠 단위의 양의 안전한 정수 예산", defaultValue: 1200 },
       { name: "--view", type: "enum", description: "출력 축소 수준", enum: ["minimal", "default", "full"], defaultValue: "default" },
       { name: "--format", type: "enum", description: "출력 형식", enum: ["text", "json", "both"], defaultValue: "both" },
@@ -823,6 +825,7 @@ const COMMAND_SPECS: CommandDescribeSpec[] = [
     examples: [
       'ragit memory recall "resume auth flow" --view minimal',
       'ragit memory recall "resume auth flow" --format json',
+      "ragit memory recall --input - --format json",
     ],
   },
   {
