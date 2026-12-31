@@ -218,19 +218,18 @@ const createEventId = (payload: Omit<RagitEventRecord, "eventId" | "version">): 
     payload.provenance.contentHash,
   ).slice(0, 16)}`;
 
-const hasEventId = async (target: string, eventId: string): Promise<boolean> => {
-  try {
-    const content = await readFile(target, "utf8");
-    return content.split(/\r?\n/).some((line) => line.includes(`"eventId":"${eventId}"`) || line.includes(`"eventId": "${eventId}"`));
-  } catch {
-    return false;
-  }
-};
+const hasEventId = (content: string, eventId: string) =>
+  content.split(/\r?\n/).some(line => {
+    if (!line.includes(eventId)) return false;
+    try { return normalizeEventRecord(JSON.parse(line))?.eventId === eventId; }
+    catch { return false; }
+  });
 
 export const appendLedgerEvent = async (
   cwd: string,
   input: AppendLedgerEventInput,
   dryRun = false,
+  beforeAppend?: (event: RagitEventRecord, existing: string | null) => Promise<void>,
 ): Promise<{ event: RagitEventRecord; path: string; appended: boolean }> => {
   await ensureRagitStructure(cwd);
   const config = await loadConfig(cwd);
@@ -266,7 +265,12 @@ export const appendLedgerEvent = async (
   let appended = false;
   if (!dryRun) {
     await mkdir(path.dirname(target), { recursive: true });
-    if (!(await hasEventId(target, event.eventId))) {
+    const existing = await readFile(target, "utf8").catch(error => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    await beforeAppend?.(event, existing);
+    if (!hasEventId(existing ?? "", event.eventId)) {
       await appendFile(target, `${JSON.stringify(event)}\n`, "utf8");
       appended = true;
     }

@@ -38,6 +38,7 @@ export interface RagitPaths {
   hooksDir: string;
   runtimeDir: string;
   runtimeTransactionsDir: string;
+  memoryJournalPath: string;
   storeWriteLockPath: string;
 }
 
@@ -72,6 +73,7 @@ export const resolveRagitPaths = (cwd: string): RagitPaths => ({
   hooksDir: path.join(cwd, ".ragit", "hooks"),
   runtimeDir: path.join(cwd, ".ragit", "runtime"),
   runtimeTransactionsDir: path.join(cwd, ".ragit", "runtime", "transactions"),
+  memoryJournalPath: path.join(cwd, ".ragit", "runtime", "memory-write.json"),
   storeWriteLockPath: path.join(cwd, ".ragit", "runtime", "store-write.lock"),
 });
 

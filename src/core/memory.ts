@@ -26,7 +26,7 @@ import {
   SessionWrapRecord,
   WorkingMemoryState,
 } from "./memoryTypes.js";
-import { withMemoryWrite, type MemoryWrite } from "./memory-write.js";
+import { previewPromotionReplay, withMemoryWrite, type MemoryWrite } from "./memory-write.js";
 import { ensureRagitStructure } from "./project.js";
 import { budgetRecall, DEFAULT_RECALL_BUDGET, validateRecallBudget } from "./recall-budget.js";
 import { runUnifiedRetrieval, type RetrievalExecutionPolicy } from "./retrieval.js";
@@ -749,7 +749,7 @@ const wrapSession = async (
         evidenceRefs: [],
         contentHash: stableId(sessionId, payload.goal, createdAt),
       },
-    });
+    }, false, write.beforeCommit);
   }
 
   const warnings = currentHeadSha ? [] : ["HEAD commit이 없어 sourceHeadSha를 null로 저장했습니다."];
@@ -897,6 +897,21 @@ export const promoteMemory = async (cwd: string, payload: PromotionBatchInput, d
   const input = normalizePromotionBatchInput(payload);
   const config = await loadConfigOrDefault(cwd);
   assertKnowledgeWriteSecurity(config, "memory.promote", dryRun);
+  const sourceHeadSha = input.sourceHeadSha ?? await safeHeadSha(cwd);
+  const key = JSON.stringify([input.promotionCandidates, input.sourceSessionId ?? null, input.artifactRefs ?? [],
+    sourceHeadSha, config.docs_authority.canonical_root]);
+  if (dryRun || !input.promotionCandidates.some(candidate => ["decision", "glossary", "plan"].includes(candidate.kind))) {
+    const replay = dryRun ? await previewPromotionReplay(cwd, key) : undefined;
+    return publishPromotion(cwd, input, config, sourceHeadSha, dryRun, replay);
+  }
+  return withMemoryWrite(cwd, "memory-promote",
+    write => publishPromotion(cwd, input, config, sourceHeadSha, false, write.replay, write), key);
+};
+
+const publishPromotion = async (
+  cwd: string, input: PromotionBatchInput, config: RagitConfig, sourceHeadSha: string | null,
+  dryRun: boolean, replay?: string[], write?: MemoryWrite,
+): Promise<MemoryPromoteResult> => {
   const promotedAt = new Date().toISOString();
   const reserved = new Set<string>();
   const plans: Array<{
@@ -955,56 +970,59 @@ export const promoteMemory = async (cwd: string, payload: PromotionBatchInput, d
     plans.push({ document, summary: sanitizedDoc.summary, previewBySource: sanitizedDoc.previewBySource });
   }
 
-  const sourceHeadSha = input.sourceHeadSha ?? await safeHeadSha(cwd);
-  const plannedFiles = plans.map(({ document }) => document.repoPath);
+  const plannedFiles = replay ?? plans.map(({ document }) => document.repoPath);
   const result: MemoryPromoteResult = {
     createdFiles: [], plannedFiles, sourceHeadSha, dryRun, ingested: false, admission, warnings,
   };
   if (!plans.length && !warnings.length) warnings.push("promotionCandidates가 비어 있어 생성된 문서가 없습니다.");
+  if (dryRun && replay) warnings.push("이미 완료된 승격입니다. 재시도하면 기존 경로를 반환합니다.");
   if (dryRun || !plans.length) return result;
 
-  await withMemoryWrite(cwd, "memory-promote", async (write) => {
-    for (const { document } of plans) {
-      await write.create(document.target, document.content);
-    }
-    await reconcileDocs(cwd, { config, ensureStructure: false, writeIndex: write.replace });
-    for (const { document, summary, previewBySource } of plans) {
-      await persistQuarantineSummary(cwd, config, {
-        surface: "memory.promote",
-        sourceRef: document.repoPath,
-        summary,
-        previewBySource,
-        operation: "memory.promote",
-        recordedAt: promotedAt,
-      });
-    }
-    await appendAdmissionRecord(cwd, admission, promotedAt);
-    await appendMemoryAdmissionEvent(
-      cwd, "memory promote", admission, promotedAt, sourceHeadSha,
-      input.sourceSessionId ?? null, plannedFiles, "memory.promote",
-    );
-    await appendLedgerEvent(cwd, {
-      eventType: "memory.promote",
+  if (!write) throw new Error("승격 쓰기 잠금이 필요합니다.");
+  if (replay) {
+    warnings.push("이미 완료된 승격을 확인했습니다. 생성한 문서를 검토하고 커밋하세요.");
+    return { ...result, createdFiles: [...plannedFiles] };
+  }
+  for (const { document } of plans) {
+    await write.create(document.target, document.content);
+  }
+  await reconcileDocs(cwd, { config, ensureStructure: false, writeIndex: write.replace });
+  for (const { document, summary, previewBySource } of plans) {
+    await persistQuarantineSummary(cwd, config, {
+      surface: "memory.promote",
+      sourceRef: document.repoPath,
+      summary,
+      previewBySource,
+      operation: "memory.promote",
       recordedAt: promotedAt,
-      goalId: null,
-      episodeId: null,
-      sessionId: input.sourceSessionId ?? null,
-      sourceHeadSha,
-      summary: `Promoted ${plannedFiles.length} memory document${plannedFiles.length === 1 ? "" : "s"}`,
-      artifactIds: references,
-      relatedPaths: plannedFiles,
-      provenance: {
-        actor: "assistant",
-        producer: "ragit",
-        producerVersion: RAGIT_VERSION,
-        operation: "memory.promote",
-        inputRefs: references,
-        outputRefs: plannedFiles,
-        evidenceRefs: [],
-        contentHash: stableId(sourceHeadSha ?? "none", promotedAt, ...plannedFiles, ...references),
-      },
     });
-  });
+  }
+  await appendAdmissionRecord(cwd, admission, promotedAt);
+  await appendMemoryAdmissionEvent(
+    cwd, "memory promote", admission, promotedAt, sourceHeadSha,
+    input.sourceSessionId ?? null, plannedFiles, "memory.promote",
+  );
+  await appendLedgerEvent(cwd, {
+    eventType: "memory.promote",
+    recordedAt: promotedAt,
+    goalId: null,
+    episodeId: null,
+    sessionId: input.sourceSessionId ?? null,
+    sourceHeadSha,
+    summary: `Promoted ${plannedFiles.length} memory document${plannedFiles.length === 1 ? "" : "s"}`,
+    artifactIds: references,
+    relatedPaths: plannedFiles,
+    provenance: {
+      actor: "assistant",
+      producer: "ragit",
+      producerVersion: RAGIT_VERSION,
+      operation: "memory.promote",
+      inputRefs: references,
+      outputRefs: plannedFiles,
+      evidenceRefs: [],
+      contentHash: stableId(sourceHeadSha ?? "none", promotedAt, ...plannedFiles, ...references),
+    },
+  }, false, write.beforeCommit);
   warnings.push("생성한 문서를 검토하고 git commit 후 ragit ingest --all 또는 증분 ingest를 실행하세요.");
   return { ...result, createdFiles: [...plannedFiles] };
 };
