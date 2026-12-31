@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { appendFile, mkdir, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { CliView } from "./cliContract.js";
@@ -218,18 +219,11 @@ const createEventId = (payload: Omit<RagitEventRecord, "eventId" | "version">): 
     payload.provenance.contentHash,
   ).slice(0, 16)}`;
 
-const hasEventId = (content: string, eventId: string) =>
-  content.split(/\r?\n/).some(line => {
-    if (!line.includes(eventId)) return false;
-    try { return normalizeEventRecord(JSON.parse(line))?.eventId === eventId; }
-    catch { return false; }
-  });
-
 export const appendLedgerEvent = async (
   cwd: string,
   input: AppendLedgerEventInput,
   dryRun = false,
-  beforeAppend?: (event: RagitEventRecord, existing: string | null) => Promise<void>,
+  beforeAppend?: (event: RagitEventRecord, existing: LedgerScan | null) => Promise<void>,
 ): Promise<{ event: RagitEventRecord; path: string; appended: boolean }> => {
   await ensureRagitStructure(cwd);
   const config = await loadConfig(cwd);
@@ -265,12 +259,14 @@ export const appendLedgerEvent = async (
   let appended = false;
   if (!dryRun) {
     await mkdir(path.dirname(target), { recursive: true });
-    const existing = await readFile(target, "utf8").catch(error => {
-      if (error.code === "ENOENT") return null;
-      throw error;
-    });
+    let duplicate = false;
+    const existing = await scanLedger(target, line => {
+      if (duplicate || !line.includes(event.eventId)) return;
+      try { duplicate = normalizeEventRecord(JSON.parse(line))?.eventId === event.eventId; }
+      catch { /* Ignore unrelated malformed entries. */ }
+    }, Boolean(beforeAppend));
     await beforeAppend?.(event, existing);
-    if (!hasEventId(existing ?? "", event.eventId)) {
+    if (!duplicate) {
       await appendFile(target, `${JSON.stringify(event)}\n`, "utf8");
       appended = true;
     }
@@ -286,6 +282,47 @@ export const appendLedgerEvent = async (
   return { event, path: toRepoPath(cwd, target), appended };
 };
 
+// No stat cache: same-size edits and conflicts in other days must be visible.
+export interface LedgerScan {
+  digest: string;
+  complete: boolean;
+}
+
+// Keep at most a chunk and the unfinished record. Recovery hashes the entire
+// original UTF-8 text, but compares individual records without CRLF delimiters.
+export const scanLedger = async (file: string, visit: (line: string) => void, hashFile = true) => {
+  const parts: string[] = [];
+  const digest = hashFile ? createHash("sha256") : undefined;
+  let complete = true;
+  try {
+    for await (const chunk of createReadStream(file, { encoding: "utf8" })) {
+      const text = chunk as string;
+      digest?.update(text);
+      complete = text.endsWith("\n");
+      const lines = text.split("\n");
+      const tail = lines.pop()!;
+      if (lines.length && parts.length) {
+        lines[0] = parts.join("") + lines[0];
+        parts.length = 0;
+      }
+      if (tail) parts.push(tail);
+      for (const line of lines) visit(line.endsWith("\r") ? line.slice(0, -1) : line);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  return { digest: digest?.digest("hex") ?? "", complete };
+};
+
+interface WrapProof {
+  recordedAt: string;
+  sourceHeadSha: string | null;
+  contentHash: string;
+  output: string;
+  actionsHash: string;
+}
+
 // Only newline-terminated wrap records can attest to a completed checkpoint.
 export const readWrapEvents = async (cwd: string) => {
   const { eventDir } = resolveRagitPaths(cwd);
@@ -293,26 +330,31 @@ export const readWrapEvents = async (cwd: string) => {
     if (error.code === "ENOENT") return [];
     throw error;
   });
-  const events = new Map<string, RagitEventRecord | null>();
+  const events = new Map<string, WrapProof | null>();
   for (const file of files) {
     if (!file.isFile() || !file.name.endsWith(".jsonl")) continue;
-    const content = await readFile(path.join(eventDir, file.name), "utf8");
-    for (const line of content.split("\n").slice(0, -1)) {
-      if (!line.includes("memory.wrap")) continue;
+    await scanLedger(path.join(eventDir, file.name), line => {
+      if (!line.includes("memory.wrap")) return;
       let event: RagitEventRecord;
-      try { event = JSON.parse(line); } catch { continue; }
-      if (event?.eventType !== "memory.wrap" || typeof event.sessionId !== "string") continue;
+      try { event = JSON.parse(line); } catch { return; }
+      if (event?.eventType !== "memory.wrap" || typeof event.sessionId !== "string") return;
       const id = event.sessionId;
       // Reserve even an invalid or duplicate ID. It cannot authorize a replay.
       const duplicate = events.has(id);
       events.set(id, null);
-      if (duplicate || event.version !== 1 || event.provenance?.operation !== "memory.wrap") continue;
+      if (duplicate || event.version !== 1 || event.provenance?.operation !== "memory.wrap") return;
       try {
         if (file.name === toDayKey(event.recordedAt) + ".jsonl" && createEventId(event) === event.eventId) {
-          events.set(id, event);
+          events.set(id, {
+            recordedAt: event.recordedAt,
+            sourceHeadSha: event.sourceHeadSha,
+            contentHash: event.provenance.contentHash,
+            output: event.provenance.outputRefs[0],
+            actionsHash: createHash("sha256").update(JSON.stringify(event.nextActions)).digest("hex"),
+          });
         }
       } catch { /* A malformed event is not evidence of completion. */ }
-    }
+    }, false);
   }
   return events;
 };

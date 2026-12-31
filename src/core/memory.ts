@@ -394,12 +394,12 @@ const sessionVerifier = (cwd: string, events?: WrapEvents) => {
     if (!verifiedId.test(id)) return !id.includes("-v3-");
     events ??= await readWrapEvents(cwd);
     const event = events.get(id);
-    if (!event || event.provenance.contentHash !== sessionDigest(bytes)) return false;
+    if (!event || event.contentHash !== sessionDigest(bytes)) return false;
     try {
       const record: SessionWrapRecord = JSON.parse(bytes.toString("utf8"));
       return record.createdAt === event.recordedAt && record.sourceHeadSha === event.sourceHeadSha &&
-        event.provenance.outputRefs[0] === toRepoPath(cwd, file) &&
-        JSON.stringify([...new Set(record.nextActions)]) === JSON.stringify(event.nextActions);
+        event.output === toRepoPath(cwd, file) &&
+        sessionDigest(JSON.stringify([...new Set(record.nextActions)])) === event.actionsHash;
     } catch { return false; }
   };
 };

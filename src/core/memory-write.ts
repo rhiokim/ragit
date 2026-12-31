@@ -4,7 +4,7 @@ import path from "node:path";
 import { loadConfigOrDefault } from "./config.js";
 import { canonicalDirectory, readDocAuthorityIndex } from "./doc-authority.js";
 import { RagitOperationalError } from "./errors.js";
-import { eventLedgerFilePath } from "./event-ledger.js";
+import { eventLedgerFilePath, scanLedger, type LedgerScan } from "./event-ledger.js";
 import { resolveRagitPaths } from "./project.js";
 import { withStoreWriteLock } from "./store-write-lock.js";
 import type { RagitEventRecord } from "./types.js";
@@ -29,7 +29,7 @@ interface Journal {
 export interface MemoryWrite {
   create(target: string, content: string): Promise<void>;
   replace(target: string, content: string): Promise<void>;
-  beforeCommit(event: RagitEventRecord, existing: string | null): Promise<void>;
+  beforeCommit(event: RagitEventRecord, existing: LedgerScan | null): Promise<void>;
   replay?: string[];
 }
 
@@ -84,10 +84,13 @@ const committed = async (cwd: string, j: Journal) => {
   if (!event) return false;
   const ledger = eventLedgerFilePath(cwd, event.day);
   await checkPath(cwd, ledger);
-  const text = await optional(readFile(ledger, "utf8"));
-  if (text && !text.endsWith("\n")) throw conflict(ledger);
-  if (text?.split(/\r?\n/).some(line => hash(line) === event.digest)) return true;
-  if ((text === null ? null : hash(text)) !== event.prior) throw conflict(ledger);
+  let found = false;
+  const scan = await scanLedger(ledger, line => {
+    if (!found && hash(line) === event.digest) found = true;
+  });
+  if (scan && !scan.complete) throw conflict(ledger);
+  if (found) return true;
+  if ((scan?.digest ?? null) !== event.prior) throw conflict(ledger);
   return false;
 };
 
@@ -278,10 +281,10 @@ export const withMemoryWrite = <T>(
       beforeCommit: async (event, existing) => {
         const ledger = eventLedgerFilePath(cwd, event.recordedAt);
         await checkPath(cwd, ledger);
-        if (existing && !existing.endsWith("\n")) throw conflict(ledger);
+        if (existing && !existing.complete) throw conflict(ledger);
         j.event = {
           day: event.recordedAt.slice(0, 10), digest: hash(JSON.stringify(event)),
-          prior: existing === null ? null : hash(existing),
+          prior: existing?.digest ?? null,
         };
         await save(target, j);
       },
