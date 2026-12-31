@@ -85,6 +85,8 @@ pnpm ragit memory promote --input promotion-batch.json --dry-run --format json
 - payload는 유효한 candidate type과 필드를 따라야 합니다.
 - Promote된 문서는 검토·커밋·ingest 이후에만 searchable retrieval에 반영됩니다. 이전 HEAD 아래에 uncommitted worktree content를 인덱싱하면 안 됩니다.
 
+- 승격 도중 프로세스가 종료되면 잠금 소유자의 종료를 확인한 뒤 오래된 잠금만 정리하세요. 같은 커밋에서 같은 묶음을 재시도하면 경로를 정하기 전에 미완료 쓰기를 복구합니다. 이미 완료 이벤트가 있으면 문서와 색인을 검증한 뒤 기존 경로를 한 번 반환합니다. 미리보기는 복구를 실행하거나 재시도 기록을 소비하지 않습니다.
+
 ## 관련 명령
 
 - <a href="/ko/docs/commands/memory/wrap">`memory wrap`</a>

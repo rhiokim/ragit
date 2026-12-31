@@ -90,6 +90,8 @@ pnpm ragit memory wrap --input - --dry-run --format json
 - `memory wrap`은 searchable retrieval에 아무것도 ingest하지 않습니다.
 - `HEAD`가 없어도 state 자체는 기록할 수 있지만, source reference는 그 상태에 맞게 기록됩니다.
 
+- 저장 도중 프로세스가 종료되면 쓰기 잠금의 소유자를 확인하세요. 같은 호스트의 소유 프로세스가 종료됐고 활성 작성자가 없는 경우에만 오래된 잠금을 정리하세요. 같은 소스 커밋과 명시한 `createdAt`으로 재시도하면 쓰기 잠금 안에서 미완료 기록을 복구합니다. `MEMORY_RECOVERY_REQUIRED`가 발생하면 복구 기록과 외부 편집 내용을 보존하세요.
+
 ## 관련 명령
 
 - <a href="/ko/docs/commands/memory/recall">`memory recall`</a>

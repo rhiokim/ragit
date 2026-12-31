@@ -90,6 +90,8 @@ pnpm ragit memory wrap --input - --dry-run --format json
 - `memory wrap` does not ingest anything into searchable retrieval.
 - If `HEAD` is missing, wrap can still write state, but it will record the missing source reference accordingly.
 
+- If a process stops during a wrap, inspect the writer lock. Only clear a confirmed stale lock after checking the writer has exited. Retry with the same source commit and explicit `createdAt`. The next memory write rolls back an unfinished checkpoint under the lock. Preserve the journal and external edits on `MEMORY_RECOVERY_REQUIRED`.
+
 ## Related Commands
 
 - <a href="/en/docs/commands/memory/recall">`memory recall`</a>

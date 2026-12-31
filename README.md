@@ -57,7 +57,7 @@ The runtime structure below shows how the full `ragit` CLI and fixed-repository 
 └────────────────────┘
 ```
 
-- `ragit` is the full command entrypoint. `ragit-mcp` is a separate stdio entrypoint limited to fixed-repository `status`, `query`, and `context pack` reads.
+- `ragit` is the full command entrypoint. `ragit-mcp` is a separate stdio entrypoint limited to fixed-repository `status`, `query`, `context pack`, and `memory recall` reads.
 - `Git commit / HEAD` binds manifest selection, so retrieval and recall stay reproducible at a specific repository state.
 - `.ragit control plane` stores configuration and tracked knowledge state, while `.ragit/store` holds the local vector index for `documents` and `chunks`.
 - User-facing outputs are produced from the same runtime core: `query hits`, `context pack`, and `recall packet`.
@@ -330,13 +330,25 @@ pnpm ragit context pack "Implementation plan for this sprint" --budget 1200 --vi
 pnpm ragit memory recall "resume auth flow" --budget 600 --view minimal --format both
 ```
 
-The default budget is 1,200 whitespace-delimited content units. Recall reserves the goal and then fits complete items in priority order, starting with progress and constraints, followed by open loops, next actions, decisions, document hits and local observations. Check `budget.omitted` before continuing work. For all eligible items, repeat with `--budget` set to `budget.required` and `--view full`. Metadata and formatting are outside the count.
+The default budget is 1,200 whitespace-delimited content units. Recall reserves the goal and then fits complete items in priority order, starting with progress and constraints, followed by open loops, next actions, decisions, document hits and local observations. Check `budget.omitted` before continuing work. If content was omitted, pass `budget.retry` to `memory recall --input - --view full` or to `ragit_memory_recall`. It pins the selected session when available. For budgets above the MCP limit of 32,000 units, use the CLI. Metadata and formatting are outside the count.
 
 Working decisions and indexed ADRs can declare `supersedes`, `invalidates`, `dependsOn`, `validFrom` and `validUntil`. Use stable IDs to connect decisions. Recall resolves these fields against the selected working state and exact snapshot at the current time. Re-ingest older snapshots with `ragit ingest --all` at their commits to capture ADR metadata.
 
 For an exact handoff in a shared checkout, give the receiving agent the goal and the `sessionId` returned by `memory wrap`. The receiver can use `memory recall <goal> --session-id <id> --format json`, send the same fields to `memory recall --input -`, or call `ragit_memory_recall` with `goal`, `sessionId` and an optional `budget`. A missing session or a goal or commit mismatch produces a structured error. The snapshot evidence still follows the receiver’s HEAD.
 
-Run `pnpm benchmark:handoff:verify` to check [handoff accuracy, isolation and context size](benchmarks/handoff/v1/README.md) offline.
+Automatic recall skips malformed records with a warning and keeps the goal and ancestry checks. If there is no compatible checkpoint, inspect the warnings and snapshot evidence before resuming. A named session request never silently switches to another checkpoint.
+
+Run `pnpm benchmark:handoff:verify` to check [handoff accuracy, isolation and context size](benchmarks/handoff/v1/README.md) and [CLI-to-MCP task completion](benchmarks/handoff/v2/README.md) offline.
+
+### Recovering an interrupted memory write
+
+A process interruption can leave a writer lock and a private journal in `.ragit/runtime/`. Keep this directory local. A journal can contain the previous working files and index. Read-only calls skip unfinished sessions and never remove the lock.
+
+1. On `STORE_WRITE_LOCK_STALE`, inspect `.ragit/runtime/store-write.lock`. Only clear that lock once you have verified the same-host writer has exited and there is no active replacement. Leave active or unknown locks alone.
+2. Retry the original `memory wrap` or `memory promote` with the same input and source commit. Preserve an explicit `createdAt` for repeatable wraps. The next memory write checks the final ledger event under the writer lock. It rolls back incomplete publications before planning new paths. An interrupted promotion already recorded in the ledger can return the verified paths once without duplicating documents. A dry run never repairs files or consumes this retry.
+3. If you see `MEMORY_RECOVERY_REQUIRED`, preserve the affected files, journal and ledger. Inspect any external edits or damaged records before retrying. Ingest waits until the pending write is resolved. Review and commit promoted documents before ingest.
+
+Recovery covers process termination. Concurrent editors outside the writer lock can still race a final file replacement or deletion. Power-loss durability is not guaranteed.
 
 ### Optional Agent / Automation
 

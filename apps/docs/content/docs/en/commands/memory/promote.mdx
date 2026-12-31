@@ -85,6 +85,8 @@ pnpm ragit memory promote --input promotion-batch.json --dry-run --format json
 - The payload must use valid promotion candidate types and fields.
 - Promoted docs affect searchable retrieval only after review, commit, and ingest. Do not index their uncommitted worktree contents under the previous HEAD.
 
+- After a process interruption, verify the stale lock owner before clearing the lock. Retry the same batch at the same source commit. The writer restores unfinished publications before reserving paths. If the final ledger event already exists, a verified replay returns the existing paths once. A dry run never repairs files or consumes this retry.
+
 ## Related Commands
 
 - <a href="/en/docs/commands/memory/wrap">`memory wrap`</a>
