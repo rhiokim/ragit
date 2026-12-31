@@ -33,10 +33,18 @@ const capture = async () => {
     turns: [{ role: "user", turnId: "t1", content: "Please keep answers concise for payments.", createdAt }],
     toolTraces: [{ traceId: "t2", title: "Payments failed", command: "test", error: "Error: payments regression", createdAt }],
   });
-  const feedback = (await listArtifactRecords(cwd)).find((record) => record.kind === "feedback")!;
+  const records = await listArtifactRecords(cwd);
+  const feedback = records.find((record) => record.kind === "feedback")!;
+  const failure = records.find((record) => record.kind === "failure")!;
   await reviewArtifacts(cwd, { updates: [{ artifactId: feedback.artifactId, nextStatus: "reviewed" }] });
-  return feedback.artifactId;
+  return { feedbackId: feedback.artifactId, failureId: failure.artifactId };
 };
+
+const capturedEvidence = ({ feedbackId, failureId }: Awaited<ReturnType<typeof capture>>) =>
+  expect.arrayContaining([
+    expect.objectContaining({ artifactId: feedbackId, artifactKind: "feedback", artifactStatus: "reviewed" }),
+    expect.objectContaining({ artifactId: failureId, artifactKind: "failure", artifactStatus: "captured" }),
+  ]);
 
 describe("memory integrity", () => {
   beforeEach(async () => {
@@ -48,14 +56,11 @@ describe("memory integrity", () => {
   afterEach(async () => { await rm(cwd, { recursive: true, force: true }); });
 
   it("P1-1 keeps captured failures and reviewed feedback as evidence during degraded recall", async () => {
-    const id = await capture();
+    const evidence = await capture();
     const { packet } = await recallMemory(cwd, goal);
     for (const view of ["minimal", "default", "full"] as const) {
       const { json, markdown } = formatRecallPacket(packet, view);
-      expect(JSON.parse(json).retrievedHits).toEqual(expect.arrayContaining([
-        expect.objectContaining({ artifactId: id, artifactKind: "feedback", artifactStatus: "reviewed" }),
-        expect.objectContaining({ artifactKind: "failure", artifactStatus: "captured" }),
-      ]));
+      expect(JSON.parse(json).retrievedHits).toEqual(capturedEvidence(evidence));
       expect(markdown).toContain("[feedback/reviewed]");
       expect(markdown).toContain("[failure/captured]");
     }
@@ -71,16 +76,22 @@ describe("memory integrity", () => {
     git("add", "docs");
     git("commit", "-qm", "seed");
     await runIngest(cwd, { all: true });
+    const evidence = await capture();
     await runMemoryWrap(cwd, { ...wrap("reviewed"), decisions: [{ id: "w", title: "Working", summary: "Keep receipts." }] });
     const { packet } = await recallMemory(cwd, goal);
-    expect(packet.relatedDecisions.map((item) => item.summary)).toEqual(["Keep receipts.", "Retry payments once."]);
+    expect(packet.retrievedHits).toEqual(capturedEvidence(evidence));
+    expect(packet.relatedDecisions).toMatchObject([
+      { id: "w", summary: "Keep receipts." },
+      { id: "docs/adr/retry.md", summary: "Retry payments once." },
+    ]);
     expect(packet.retrievedHits.some((hit) => hit.path.endsWith("README.md"))).toBe(true);
   }, 20_000);
 
   it("P1-2 exposes only the selected, masked progress in every view", async () => {
-    await runMemoryWrap(cwd, wrap("Adapter complete. token=sk-abcdefghijklmnopqrstuvwxyz123456"));
+    const selected = await runMemoryWrap(cwd, wrap("Adapter complete. token=sk-abcdefghijklmnopqrstuvwxyz123456"));
     await runMemoryWrap(cwd, { ...wrap("Other work"), goal: "unrelated", createdAt: "2026-08-11T00:00:00Z" });
     const { packet } = await recallMemory(cwd, goal);
+    expect(packet.latestSessionId).toBe(selected.sessionId);
     for (const view of ["minimal", "default", "full"] as const) {
       const { json, markdown } = formatRecallPacket(packet, view);
       expect(JSON.parse(json).summary).toContain("Adapter complete.");
@@ -243,11 +254,13 @@ describe("memory integrity", () => {
     git("commit", "-qm", "review retry");
     await runIngest(cwd, { all: true });
     const { packet } = await recallMemory(cwd, "retry");
-    expect(packet.relatedDecisions.map((item) => item.summary)).toEqual(["Retry once"]);
+    expect(packet.relatedDecisions).toMatchObject([
+      { id: "knowledge/adr/keep-retry.md", summary: "Retry once" },
+    ]);
   }, 20_000);
 
   it("P1-5 defers observations and reviewed references while promoting only typed documents", async () => {
-    const artifactId = await capture();
+    const { feedbackId: artifactId } = await capture();
     const observations = (["feedback", "failure", "insight", "constraint"] as const).map((kind) => ({ ...decision, kind }));
     const input = normalizePromotionBatchInput({ promotionCandidates: observations, artifactRefs: [artifactId] });
     const preview = await promoteMemory(cwd, input, true);
