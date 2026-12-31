@@ -55,6 +55,7 @@ pnpm ragit memory promote --input <path|-> \
 }
 ```
 
+- Use `sourceSessionId` or its alias `sessionId` to record the source session. If both IDs are supplied, they must match.
 - JSON output includes `createdFiles`, `plannedFiles`, `sourceHeadSha`, `ingested`, `dryRun`, and `warnings`.
 - `--dry-run` tells you which document files would be created.
 - Promotion reports `ingested: false`. A successful apply warns you to commit the generated documents and run `ragit ingest --all` for the first snapshot or a supported incremental ingest after a trusted base exists.
