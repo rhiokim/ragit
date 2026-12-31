@@ -55,7 +55,7 @@ pnpm ragit memory recall [goal] \
 
 The goal must fit intact. Recall then takes complete items that fit, in order of progress, constraints, open loops, next actions, decisions, document evidence and local observations. If progress is omitted, `summary` is also `null`. Check `budget.omitted.summary` to distinguish this case.
 
-`budget.used` counts whitespace-delimited units in working strings, decisions, hit titles and hit text before view formatting. Warnings, citation metadata and presentation are excluded. `budget.omitted` counts skipped items by field. Repeat with the same goal and session selector, `--budget` set to `budget.required` and `--view full` for the complete candidate set. The retrieval limit still applies.
+`budget.used` counts whitespace-delimited units in working strings, decisions, hit titles and hit text before view formatting. Warnings, citation metadata and presentation are excluded. `budget.omitted` counts skipped items by field. When content is omitted, pass `budget.retry` to `memory recall --input - --view full` or `ragit_memory_recall`. It includes the selected session ID if available. Use the CLI above 32,000 units. Automatic recall skips malformed records with a warning. Explicit selection still fails if that record is invalid. The retrieval limit still applies.
 
 ### Resolve active decisions
 
