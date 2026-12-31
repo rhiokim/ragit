@@ -336,13 +336,17 @@ Use `--max-bytes` or JSON `maxBytes` to cap compact UTF-8 JSON `data`, including
 
 New wraps return `sessionDigest` for the masked file. Check `sessionIntegrity` before acting. Older records remain readable as `legacy`. Inspect `evidence.scope` and `evidence.changes` on retries. Review next actions when `decisionReview.status` is `changed` or `unavailable`. For indexed ADRs, resolve `relatedDecisions[].source` with `git show <snapshotSha>:<path>`.
 
+Check `handoff.status` before using `nextActions`. A `retry` means essential content did not fit. A `review` requires checking `handoff.reasons` even if a retry is available. A `ready` packet passed the local checks and still requires the receiver's normal authorization. A `none` packet has no selected session. Recall never runs an action.
+
+Use optional `decisionIds` in the wrap input to identify the indexed ADRs needed by this task. Without explicit links, recall compares repository-wide decisions. `artifactRefs` pins local evidence. Check `evidence.links` for changed, missing or retired records before relying on a citation.
+
 Working decisions and indexed ADRs can declare `supersedes`, `invalidates`, `dependsOn`, `validFrom` and `validUntil`. Use stable IDs to connect decisions. Recall resolves these fields against the selected working state and exact snapshot at the current time. Re-ingest older snapshots with `ragit ingest --all` at their commits to capture ADR metadata.
 
 For an exact handoff in a shared checkout, give the receiving agent the goal and the `sessionId` returned by `memory wrap`. The receiver can use `memory recall <goal> --session-id <id> --format json`, send the same fields to `memory recall --input -`, or call `ragit_memory_recall` with `goal`, `sessionId` and an optional `budget`. A missing session or a goal or commit mismatch produces a structured error. The snapshot evidence still follows the receiver’s HEAD.
 
 Automatic recall skips malformed records with a warning and keeps the goal and ancestry checks. If there is no compatible checkpoint, inspect the warnings and snapshot evidence before resuming. A named session request never silently switches to another checkpoint.
 
-Run `pnpm benchmark:handoff:verify` to check [handoff accuracy, isolation and context size](benchmarks/handoff/v1/README.md) and [CLI-to-MCP task completion](benchmarks/handoff/v2/README.md) offline.
+Run `pnpm benchmark:handoff:verify` to check [handoff accuracy, isolation and context size](benchmarks/handoff/v1/README.md), [CLI-to-MCP task completion](benchmarks/handoff/v2/README.md), [commit-bound evidence](benchmarks/handoff/v3/README.md) and [receiver outcomes](benchmarks/handoff/v4/README.md) offline.
 
 ### Recovering an interrupted memory write
 

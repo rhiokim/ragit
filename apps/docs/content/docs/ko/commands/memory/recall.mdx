@@ -44,7 +44,7 @@ pnpm ragit memory recall [goal] \
 ## 입력/출력 계약
 
 - 위치 인자로 목표를 지정하거나 `--input`에 JSON 객체를 전달합니다. JSON에는 `goal`과 선택 필드 `sessionId`, `budget`, `maxBytes`, `evidence`를 넣습니다. 두 입력 방식을 섞으면 오류가 발생합니다.
-- JSON 출력에는 `goal`, `summary`, `sessionIntegrity`, `decisionReview`, `evidence`, `serializedBytes`, `budget`, `constraints`, `openLoops`, `relatedDecisions`, `retrievedHits`, `nextActions`, `latestSessionId`, `sourceHeadSha`, `snapshotSha`, `snapshot`, `createdAt`, `warnings`가 포함됩니다.
+- JSON 출력에는 `goal`, `summary`, `handoff`, `sessionIntegrity`, `decisionReview`, `evidence`, `serializedBytes`, `budget`, `constraints`, `openLoops`, `relatedDecisions`, `retrievedHits`, `nextActions`, `latestSessionId`, `sourceHeadSha`, `snapshotSha`, `snapshot`, `createdAt`, `warnings`가 포함됩니다.
 - `summary`는 선택된 작업의 진행 요약이며 일치하는 작업이 없으면 `null`입니다. `relatedDecisions`에는 명시적으로 저장한 결정과 ADR의 결정 섹션만 들어갑니다. 피드백과 실패 기록은 `retrievedHits`에서 종류(`artifactKind`)와 검토 상태(`artifactStatus`)를 확인할 수 있습니다.
 - `snapshot`은 시도한 ref, 확인 가능한 resolved SHA, selection mode, status, branch, detached state, dirty-worktree state를 보고합니다.
 - `retrievedHits`에는 snapshot hit와 artifact-origin hit가 함께 들어올 수 있지만, 여전히 전체 이력을 재생하지 않고 선택된 packet만 반환합니다.
@@ -66,7 +66,10 @@ pnpm ragit memory recall [goal] \
 
 - `sessionIntegrity`의 `verified`는 저장 파일과 완료 이벤트가 일치한다는 뜻입니다. `legacy`는 구형 기록이며 `none`은 선택된 세션이 없다는 뜻입니다. 무결성이 깨지면 명시 조회는 `MEMORY_SESSION_INVALID`를 반환하고 자동 조회는 경고 후 다음 후보를 확인합니다.
 - `evidence.scope`은 연결된 세션 근거(`session`)와 목표별 관찰(`goal`)을 구분합니다. 연결된 근거가 없는 자동 조회는 목표별 관찰을 사용합니다. ID를 지정한 재시도는 해당 세션으로 한정합니다. 재시도 입력의 `evidence`는 비교 기준입니다. `evidence.changes`에서 `head`, `scope`, `candidates` 변화를 확인하세요.
-- `decisionReview.status`는 저장 시점과 수신 측에서 유효한 전체 ADR의 ID·경로·문서 해시를 예산 적용 전에 비교합니다. `changed`면 추가·변경된 ID와 더 이상 유효하지 않은 `retired` ID를 확인하세요. `unavailable`이면 기준을 확인할 수 없습니다. 두 경우 모두 행동을 재검토하세요. `unchanged`는 비교 결과가 같고 `none`은 세션이 없다는 뜻입니다. 의미상 충돌 여부는 사람이 판단합니다.
+- `handoff.status`가 `none`이면 선택된 작업이 없습니다. `retry`면 필요한 항목이 생략되었으므로 예산을 늘려 다시 조회하세요. `review`면 예산을 늘려도 `handoff.reasons`의 원인을 확인해야 합니다. `ready`는 로컬 검사를 통과했다는 뜻입니다. 실제 진행은 수신자가 작업 권한과 제약을 확인한 뒤 결정합니다.
+- `nextActions`는 보류 상태에서도 검토할 수 있습니다. `omitted.constraints`, `omitted.openLoops`는 예산 부족을, `working.expired`, `working.invalidates`는 작업 결정의 효력 상실을 표시합니다. 두 사유가 함께 있으면 검토가 우선입니다.
+- `evidence.links`는 명시적으로 연결한 근거의 상태별 개수입니다. 원래 버전과 일치하면 `verified`, 정상 검토를 확인하면 `reviewed`입니다. 변경·누락·계보 불일치·대체·비활성·기준 부재는 각각 `changed`, `missing`, `incompatible`, `superseded`, `inactive`, `unverified`입니다. 문제가 있는 근거는 검색에서 제외하며 `link.*` 사유로 검토를 요청합니다.
+- `decisionReview.status`는 예산 적용 전에 ADR의 ID·경로·문서 해시를 대조합니다. `scope`이 `linked`면 저장한 결정과 연결 관계를 우선하고, `repository`면 전체 변경을 검토합니다. `changed`·`retired` 배열에는 관련 ID부터 최대 8개를 표시합니다. `total`은 전체 변경 수, `relevant`는 해당 범위의 변경 수, `omitted`는 생략한 ID 수입니다. 관련 변경이 없으면 `unchanged`, 기준을 확인할 수 없으면 `unavailable`입니다.
 - ADR의 `relatedDecisions[].source`에 있는 `snapshotSha`, `path`, `hash`, `citation`으로 원본을 확인하세요. `git show <snapshotSha>:<path>`로 해당 커밋의 문서를 읽을 수 있습니다.
 
 ### 현재 적용할 결정 판별
