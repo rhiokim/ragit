@@ -74,7 +74,7 @@ Supply optional `decisionIds` as unique indexed ADR IDs. For example, `["checkou
 
 For local evidence listed in `artifactRefs`, the checkpoint retains IDs, digests of masked titles and text, review state and source versions without copying the original text. A repeated wrap keeps the original baseline.
 
-`sessionDigest` is the SHA-256 of the masked session file bytes. New sessions include the IDs, paths and hashes of active indexed ADRs when a source snapshot exists. The final wrap event records the session digest. Missing snapshots make comparison unavailable. This local consistency check cannot authenticate an editor able to rewrite both files.
+`sessionDigest` is the SHA-256 of the masked session file bytes. Small lists of active ADR IDs, paths and hashes stay in the session. When the compact JSON list exceeds 4,096 bytes, the session records its digest and evaluation time. Keep the source snapshot for comparison. Recall requires review if the original list cannot be reconstructed. The final wrap event records the session digest. Missing snapshots make comparison unavailable. This local consistency check cannot authenticate an editor able to rewrite both files.
 
 ## Examples
 
