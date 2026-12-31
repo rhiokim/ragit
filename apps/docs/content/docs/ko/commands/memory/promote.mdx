@@ -55,6 +55,7 @@ pnpm ragit memory promote --input <path|-> \
 }
 ```
 
+- 출처 세션은 `sourceSessionId` 또는 별칭 `sessionId`로 지정합니다. 두 ID를 함께 입력하면 값이 같아야 합니다.
 - JSON 출력에는 `createdFiles`, `plannedFiles`, `sourceHeadSha`, `ingested`, `dryRun`, `warnings`가 포함됩니다.
 - `--dry-run`은 어떤 문서 파일이 생성될지를 사전에 보여줍니다.
 - Promote는 `ingested: false`를 보고합니다. Apply가 성공하면 생성 문서를 커밋하고, 첫 snapshot이면 `ragit ingest --all`, trusted base가 있으면 지원되는 증분 ingest를 실행하라는 warning을 반환합니다.

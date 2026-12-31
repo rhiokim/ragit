@@ -82,6 +82,8 @@ ragit memory wrap --input - --format json
 
 ## `memory promote`
 
+Use `sourceSessionId` or its alias `sessionId` to identify the source session. If you supply both IDs, they must match.
+
 ```json
 {
   "promotionCandidates": [
@@ -108,8 +110,16 @@ ragit memory promote --input - --format json
 
 ## `memory recall`
 
-`memory recall` does not take JSON input today. Pass the goal positionally.
+Pass the goal positionally or supply a JSON object with `--input`. For a specific handoff, include the saved `sessionId`. When using JSON, put optional `sessionId` and `budget` values in the same object as `goal`.
+
+```json
+{
+  "goal": "resume auth flow",
+  "budget": 1200
+}
+```
 
 ```bash
+ragit memory recall --input - --view minimal --format json
 ragit memory recall "resume auth flow" --view minimal --format json
 ```
