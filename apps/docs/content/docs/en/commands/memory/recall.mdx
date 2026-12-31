@@ -26,7 +26,7 @@ Recall includes local artifacts from the same goal and commit history. It adds d
 
 ```bash
 pnpm ragit memory recall [goal] \
-  [--input <path|->] [--session-id <id>] [--budget <tokens>] [--view minimal|default|full] [--format text|json|both] \
+  [--input <path|->] [--session-id <id>] [--budget <tokens>] [--max-bytes <bytes>] [--view minimal|default|full] [--format text|json|both] \
   [--cwd <path>]
 ```
 
@@ -35,6 +35,7 @@ pnpm ragit memory recall [goal] \
 - `<goal>`: The task you want to resume.
 - `--input <path|->` reads JSON from a file inside the repository or from standard input.
 - `--session-id <id>` restores the session ID returned by `memory wrap`.
+- `--max-bytes <bytes>` caps compact JSON `data` in UTF-8 bytes. Supply one positive safe integer.
 - `--budget <tokens>` sets a whitespace-delimited content budget. Supply one positive safe integer. The default is 1,200.
 - `--view minimal|default|full`: Control how much retrieved detail is projected into the packet.
 - `--format text|json|both`: Choose text, JSON, or both.
@@ -42,8 +43,8 @@ pnpm ragit memory recall [goal] \
 
 ## Input And Output Contract
 
-- Supply a positional goal or `--input` with a JSON object containing `goal` and optional `sessionId` and `budget`. Put all domain options in one input form.
-- JSON output includes `goal`, `summary`, `budget`, `constraints`, `openLoops`, `relatedDecisions`, `retrievedHits`, `nextActions`, `latestSessionId`, `sourceHeadSha`, `snapshotSha`, `snapshot`, `createdAt`, and `warnings`.
+- Supply a positional goal or `--input` with a JSON object containing `goal` and optional `sessionId`, `budget`, `maxBytes` and `evidence`. Put all domain options in one input form.
+- JSON output includes `goal`, `summary`, `sessionIntegrity`, `decisionReview`, `evidence`, `serializedBytes`, `budget`, `constraints`, `openLoops`, `relatedDecisions`, `retrievedHits`, `nextActions`, `latestSessionId`, `sourceHeadSha`, `snapshotSha`, `snapshot`, `createdAt`, and `warnings`.
 - `summary` gives the selected progress or `null` without matching work. `relatedDecisions` contains explicit working decisions and retrieved ADR decision sections. For feedback and failures, inspect `artifactKind` and `artifactStatus` in `retrievedHits`.
 - `snapshot` reports the attempted ref, resolved SHA when known, selection mode, status, branch, detached state, and dirty-worktree state.
 - `retrievedHits` can contain both snapshot hits and artifact-origin hits, but the packet still remains selective rather than replaying raw history.
@@ -56,6 +57,17 @@ pnpm ragit memory recall [goal] \
 The goal must fit intact. Recall then takes complete items that fit, in order of progress, constraints, open loops, next actions, decisions, document evidence and local observations. If progress is omitted, `summary` is also `null`. Check `budget.omitted.summary` to distinguish this case.
 
 `budget.used` counts whitespace-delimited units in working strings, decisions, hit titles and hit text before view formatting. Warnings, citation metadata and presentation are excluded. `budget.omitted` counts skipped items by field. When content is omitted, pass `budget.retry` to `memory recall --input - --view full` or `ragit_memory_recall`. It includes the selected session ID if available. Use the CLI above 32,000 units. Automatic recall skips malformed records with a warning. Explicit selection still fails if that record is invalid. The retrieval limit still applies.
+
+`serializedBytes` measures the selected view's compact UTF-8 JSON `data`, including warnings and retry metadata. Indentation, Markdown and transport envelopes are excluded. `maxBytes` can omit whole items. Recall fails if the goal and mandatory metadata cannot fit.
+
+Retries drop the byte cap. Set a larger `maxBytes` if needed. When the total exceeds 32,000 units, pass `budget.cliRetry` to the CLI. In that case `budget.retry` is available only if MCP can increase the budget up to its ceiling.
+
+### Verify handoff evidence
+
+- `sessionIntegrity` reports `verified` for a file matching its completion event, `legacy` for older unverified records and `none` without a session. On a mismatch, exact recall returns `MEMORY_SESSION_INVALID`. Automatic recall warns and checks the next candidate.
+- `evidence.scope` distinguishes linked session evidence (`session`) from observations for a goal (`goal`). Automatic recall uses goal observations without linked references. Pinning an ID restricts retries to that session. The retry's `evidence` supplies a comparison baseline. Check `evidence.changes` for `head`, `scope` and `candidates`.
+- `decisionReview.status` compares IDs, paths and hashes for all active indexed ADRs at wrap and recall before budgeting. For `changed`, inspect new or modified IDs and `retired` IDs that no longer apply. For `unavailable`, a baseline or snapshot is missing. Review actions in both cases. `unchanged` means matching sets and `none` means no session. Assess semantic conflicts separately.
+- For an indexed ADR, inspect `snapshotSha`, `path`, `hash` and `citation` under `relatedDecisions[].source`. Use `git show <snapshotSha>:<path>` to read the committed document.
 
 ### Resolve active decisions
 

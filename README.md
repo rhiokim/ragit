@@ -330,7 +330,11 @@ pnpm ragit context pack "Implementation plan for this sprint" --budget 1200 --vi
 pnpm ragit memory recall "resume auth flow" --budget 600 --view minimal --format both
 ```
 
-The default budget is 1,200 whitespace-delimited content units. Recall reserves the goal and then fits complete items in priority order, starting with progress and constraints, followed by open loops, next actions, decisions, document hits and local observations. Check `budget.omitted` before continuing work. If content was omitted, pass `budget.retry` to `memory recall --input - --view full` or to `ragit_memory_recall`. It pins the selected session when available. For budgets above the MCP limit of 32,000 units, use the CLI. Metadata and formatting are outside the count.
+The default budget is 1,200 whitespace-delimited content units. Recall reserves the goal and then fits complete items in priority order, starting with progress and constraints, followed by open loops, next actions, decisions, document hits and local observations. Check `budget.omitted` before continuing work. If content was omitted, pass `budget.retry` to `memory recall --input - --view full` or to `ragit_memory_recall`. It pins the selected session when available. For budgets above the MCP limit of 32,000 units, pass `budget.cliRetry` to the CLI. A capped MCP retry may recover only some items. Metadata and formatting are outside the count.
+
+Use `--max-bytes` or JSON `maxBytes` to cap compact UTF-8 JSON `data`, including metadata. Check `serializedBytes` for the selected view. The cap excludes indentation and transport framing. Retry inputs omit the byte cap.
+
+New wraps return `sessionDigest` for the masked file. Check `sessionIntegrity` before acting. Older records remain readable as `legacy`. Inspect `evidence.scope` and `evidence.changes` on retries. Review next actions when `decisionReview.status` is `changed` or `unavailable`. For indexed ADRs, resolve `relatedDecisions[].source` with `git show <snapshotSha>:<path>`.
 
 Working decisions and indexed ADRs can declare `supersedes`, `invalidates`, `dependsOn`, `validFrom` and `validUntil`. Use stable IDs to connect decisions. Recall resolves these fields against the selected working state and exact snapshot at the current time. Re-ingest older snapshots with `ragit ingest --all` at their commits to capture ADR metadata.
 

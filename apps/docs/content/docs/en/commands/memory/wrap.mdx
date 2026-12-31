@@ -65,10 +65,12 @@ pnpm ragit memory wrap --input <path|-> \
 
 - Supply `constraints`, `decisions`, `openLoops` and `nextActions` as arrays. Use `[]` to clear a field.
 - For retries, reuse the same timestamp with a timezone in `createdAt`. An identical payload on the same source commit returns the existing session and leaves current work intact.
-- JSON output includes `sessionId`, `sessionPath`, `currentPath`, `openLoopsPath`, `sourceHeadSha`, and `dryRun`.
+- JSON output includes `sessionId`, `sessionDigest`, `sessionPath`, `currentPath`, `openLoopsPath`, `sourceHeadSha`, and `dryRun`.
 - `--dry-run` validates payload shape and shows target files without writing them.
 
 Each decision can carry a unique `id`, optional `supersedes`, `invalidates` and `dependsOn` ID arrays and `validFrom` and `validUntil` dates.
+
+`sessionDigest` is the SHA-256 of the masked session file bytes. New sessions include the IDs, paths and hashes of active indexed ADRs when a source snapshot exists. The final wrap event records the session digest. Missing snapshots make comparison unavailable. This local consistency check cannot authenticate an editor able to rewrite both files.
 
 ## Examples
 
