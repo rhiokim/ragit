@@ -1,5 +1,5 @@
 import { readFile, rm, writeFile } from "node:fs/promises";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { projectRecallPacket } from "../src/core/memory.js";
 import { clearFixtureLock, interruptMemory } from "./memory-crash-fixture.js";
 import { approval, deliveryFixture, input, prohibition } from "./delivery-fixture.js";
@@ -85,6 +85,42 @@ it("T5.3 keeps the prohibition in every view or requires another read", async ()
   expect((await f.recall(small.budget.retry)).relatedDecisions[0].summary).toBe(prohibition);
 }, 30000);
 
+it("T5.4 bounds repeated baselines, preserves replay and detects lost source data", async () => {
+  const sha = await f.crowd();
+  const payload = { decisionIds: ["rule"], createdAt: "2026-10-01T00:00:00Z" };
+  const first = await f.wrap(payload);
+  const bytes = await readFile(f.file(first.sessionPath));
+  expect(bytes.length).toBeLessThan(2048);
+  expect((await readFile(f.file(first.currentPath))).length).toBeLessThan(2048);
+  expect((await f.wrap(payload)).sessionId).toBe(first.sessionId);
+  expect(await readFile(f.file(first.sessionPath))).toEqual(bytes);
+  await f.doc("other", "New");
+  await f.index();
+  expect((await f.recall()).decisionReview).toMatchObject({ total: 1, relevant: 0, status: "unchanged" });
+  await rm(f.file(".ragit/manifest/" + sha + ".json"));
+  expect((await f.recall()).handoff.reasons).toContain("adr.unavailable");
+  expect(await readFile(f.file(first.sessionPath))).toEqual(bytes);
+}, 60000);
+
+it("T5.4 reconstructs the saved policy time even at the same commit", async () => {
+  await f.doc("window", "Temporary", "validUntil: 2035-01-02\n");
+  await f.crowd();
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2035-01-01"));
+  try {
+    const payload = { decisionIds: ["window"], createdAt: "2026-10-01T00:00:00Z" };
+    const first = await f.wrap(payload);
+    expect((await f.recall()).handoff.status).toBe("ready");
+    now.mockReturnValue(Date.parse("2035-01-03"));
+    const replay = await f.wrap(payload);
+    expect(replay.sessionDigest).toEqual(first.sessionDigest);
+    const expired = await f.recall();
+    expect(expired.decisionReview).toMatchObject({ status: "changed", retired: ["window"], relevant: 1 });
+    expect(expired.handoff.reasons).toContain("adr.changed");
+    expect((await f.wrap({ ...payload, summary: "later" })).sessionId).not.toBe(first.sessionId);
+    expect((await f.recall()).handoff.reasons).toContain("adr.unavailable");
+  } finally { now.mockRestore(); }
+}, 30000);
+
 it("audit: implicit path IDs and a dirty worktree still use the committed rule", async () => {
   const file = f.file("docs/adr/implicit.md");
   await writeFile(file, "---\ntype: adr\n---\n## Decision\nOne attempt\n");
@@ -153,4 +189,21 @@ it("audit: fallback warnings only suggest a retry carrying the review reason", a
   const packet = await f.recall({ budget: 2 });
   expect(packet.warnings.join(" ")).not.toContain("--session-id");
   expect(packet.warnings.join(" ")).toContain("--input -");
+}, 30000);
+
+it("audit: malformed current or compact source records require review", async () => {
+  const sha = await f.crowd();
+  await f.wrap({ decisionIds: ["rule"] });
+  const next = await f.doc("other", "unrelated").then(() => f.index());
+  for (const commit of [sha, next]) {
+    const file = f.file(".ragit/manifest/" + commit + ".json");
+    const original = await readFile(file, "utf8");
+    for (const change of [null, { sections: [{ title: null }] }, { decision: { dependsOn: 1 } }]) {
+      const manifest = JSON.parse(original);
+      manifest.docs[0] = change ? { ...manifest.docs[0], ...change } : null;
+      await writeFile(file, JSON.stringify(manifest));
+      expect((await f.recall()).handoff.reasons).toContain("adr.unavailable");
+    }
+    await writeFile(file, original);
+  }
 }, 30000);

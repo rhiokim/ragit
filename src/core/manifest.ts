@@ -138,6 +138,24 @@ const normalizeManifest = (
   if (!Array.isArray(value.docs)) {
     throw invalidManifest(sha, target, "docs must be an array");
   }
+  for (const doc of value.docs) {
+    if (!isRecord(doc) || typeof doc.path !== "string" || typeof doc.versionId !== "string") {
+      throw invalidManifest(sha, target, "invalid document reference");
+    }
+    if (doc.docType !== "adr") continue;
+    const policy = doc.decision;
+    if (!Array.isArray(doc.sections) || doc.sections.some(section =>
+      !isRecord(section) || typeof section.title !== "string" || typeof section.content !== "string") ||
+      (policy !== undefined && (!isRecord(policy) ||
+        ["id", "validFrom", "validUntil", "inactive"].some(key =>
+          policy[key] !== undefined && typeof policy[key] !== "string") ||
+        ["dependsOn", "invalidates", "supersedes"].some(key => {
+          const ids = policy[key];
+          return ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== "string"));
+        })))) {
+      throw invalidManifest(sha, target, "invalid ADR sections or policy");
+    }
+  }
   if (!Array.isArray(value.chunks)) {
     throw invalidManifest(sha, target, "chunks must be an array");
   }
