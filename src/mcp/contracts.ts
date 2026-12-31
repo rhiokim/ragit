@@ -111,6 +111,7 @@ export const RAGIT_MCP_TOOLS: Tool[] = [
             scope: { type: "string", enum: ["goal", "session"] },
             headSha: { type: ["string", "null"], pattern: "^(?:[a-f0-9]{40}|[a-f0-9]{64})$" },
             fingerprint: { type: "string", pattern: "^[a-f0-9]{64}$" },
+            fallback: { type: "boolean", const: true },
           },
         },
         budget: { type: "integer", minimum: 1, maximum: MAX_MCP_BUDGET },

@@ -675,18 +675,30 @@ const selectWorkingState = async (
   verify: ReturnType<typeof sessionVerifier>,
 ): Promise<WorkingMemoryState | null> => {
   const compatible = commitCompatibility(cwd, head);
-  const matches = async (state: WorkingMemoryState | SessionWrapRecord) =>
+  const matches = async (state: Pick<WorkingMemoryState, "goal" | "sourceHeadSha">) =>
     normalizeWhitespace(state.goal) === normalizeWhitespace(goal) && compatible(state.sourceHeadSha);
   const pending = await pendingSession(cwd);
   if (pending) warnings.push("완료되지 않은 세션을 제외했습니다. 중단된 메모리 쓰기를 확인하세요.");
-  const current = await readCandidate(paths.currentPath, decodeCurrent, warnings);
+  // The goal and lineage can still identify a failed pointer when the
+  // projection's copied payload is malformed. Never use that payload as state.
+  let damagedPointer: Pick<WorkingMemoryState, "goal" | "sourceHeadSha"> | undefined;
+  const current = await readCandidate<WorkingMemoryState>(paths.currentPath, raw => {
+    if (typeof raw?.goal === "string" && (raw.sourceHeadSha === null || typeof raw.sourceHeadSha === "string")) {
+      damagedPointer = { goal: raw.goal, sourceHeadSha: raw.sourceHeadSha };
+    }
+    const decoded = decodeCurrent(raw);
+    damagedPointer = undefined;
+    return decoded;
+  }, warnings);
   const choose = async (id: string) => {
     if (id === pending) return null;
     const record = await readSaved(paths, id, verify, warnings);
     if (!record || id === await pendingSession(cwd) || !await matches(record)) return null;
     return toWorkingState(record);
   };
-  if (current && await matches(current)) {
+  const matchingPointer = current && await matches(current);
+  const fallback = matchingPointer || (damagedPointer && await matches(damagedPointer));
+  if (matchingPointer) {
     if (current.latestSessionId === null) return current;
     // Use the same immutable checkpoint as an explicit retry, even if the
     // projection or its backing record was independently changed on disk.
@@ -698,7 +710,7 @@ const selectWorkingState = async (
   }
   for (const name of await sessionFilesNewestFirst(paths.sessionDir)) {
     const selected = await choose(path.basename(name, ".json"));
-    if (selected) return selected;
+    if (selected) return fallback ? { ...selected, fallback: true } : selected;
   }
   return null;
 };
@@ -986,6 +998,7 @@ export const recallMemory = async (
   const openLoops = working?.openLoops ?? [];
   const relatedDecisions = uniqueBy([...decisions.working, ...decisionHits], (item) => item.id);
   const reasons = workingReview(working, decisions);
+  if (working && (working.fallback || baseline?.fallback)) reasons.push("session.fallback");
   for (const state of Object.keys(links ?? {})) {
     if (state !== "verified" && state !== "reviewed") reasons.push("link." + state);
   }
