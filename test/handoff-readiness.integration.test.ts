@@ -7,8 +7,10 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { interruptMemory } from "./memory-crash-fixture.js";
 import { runIngest } from "../src/core/ingest.js";
+import { reviewArtifacts, sessionMaterialize } from "../src/core/artifacts.js";
 import { eventLedgerFilePath } from "../src/core/event-ledger.js";
 import { normalizeSessionWrapInput, recallMemory, runMemoryWrap } from "../src/core/memory.js";
+import { resolveRagitPaths } from "../src/core/project.js";
 
 const watchWholeReads = () => {
   const reads = vi.spyOn(fs, "readFile");
@@ -35,6 +37,14 @@ const input = (extra: object = {}) => normalizeSessionWrapInput({
 });
 const wrap = (extra?: object) => runMemoryWrap(cwd, input(extra));
 const recall = async (args?: Parameters<typeof recallMemory>[2]) => (await recallMemory(cwd, goal, args)).packet;
+const capture = async (title = "checkout failure") => {
+  const createdAt = "2026-10-01T01:00:00Z";
+  const { artifactIds: [id] } = await sessionMaterialize(cwd, { goal, createdAt, turns: [],
+    toolTraces: [{ traceId: title, title, command: "test", error: "Error: " + title, createdAt }] });
+  const file = path.join(resolveRagitPaths(cwd).sessionArtifactsDir, id + ".json");
+  return { id, file, raw: JSON.parse(await readFile(file, "utf8")) };
+};
+
 beforeEach(async () => {
   cwd = await mkdtemp(path.join(tmpdir(), "ragit-readiness-"));
   git("init", "-qb", "main");
@@ -76,6 +86,45 @@ it("T4.1 distinguishes invalidation of a saved working decision", async () => {
   await index();
   expect((await recall()).handoff.reasons).toContain("working.invalidates");
 }, 30000);
+
+it.each(["title", "text", "version", "missing", "incompatible", "malformed"])("T4.2 withholds %s on first recall and replay", async field => {
+  const { id, file, raw } = await capture();
+  const { sessionId, sessionPath } = await wrap({ artifactRefs: [id, id] });
+  expect(await readFile(path.join(cwd, sessionPath), "utf8")).not.toContain("checkout failure");
+  const small = await recall({ sessionId, budget: 2 });
+  if (field === "missing") await rm(file);
+  else if (field === "malformed") await writeFile(file, "PRIVATE_FIXTURE");
+  else {
+    if (field === "version") raw.provenance.contentHash = "wrong";
+    else if (field === "incompatible") raw.boundHeadSha = "a".repeat(40);
+    else raw[field] = "PRIVATE_FIXTURE";
+    await writeFile(file, JSON.stringify(raw));
+  }
+  for (const args of [undefined, { sessionId }, small.budget.retry]) {
+    const packet = await recall(args);
+    expect(packet.sessionIntegrity).toBe("verified");
+    expect(packet.retrievedHits.some(hit => hit.artifactId === id)).toBe(false);
+    expect(JSON.stringify(packet)).not.toContain("PRIVATE_FIXTURE");
+    const reason = field === "missing" || field === "incompatible" ? field : "changed";
+    expect(packet.evidence.links).toEqual({ [reason]: 1 });
+    expect(packet.handoff.reasons).toContain("link." + reason);
+  }
+});
+
+it("T4.2 separates legitimate review, unrelated observation and supersession", async () => {
+  const first = await capture();
+  await wrap({ artifactRefs: [first.id] });
+  const other = await capture("another checkout failure");
+  expect((await recall()).evidence.links).toEqual({ verified: 1 });
+  await reviewArtifacts(cwd, { updates: [{ artifactId: first.id, nextStatus: "reviewed" }] });
+  const reviewed = await recall();
+  expect(reviewed.evidence.links).toEqual({ reviewed: 1 });
+  expect(reviewed.retrievedHits.map(h => h.artifactId)).toEqual([first.id]);
+  await reviewArtifacts(cwd, { updates: [{ artifactId: other.id, nextStatus: "reviewed", supersedes: [first.id] }] });
+  const replaced = await recall();
+  expect(replaced.evidence.links).toEqual({ superseded: 1 });
+  expect(replaced.retrievedHits).toEqual([]);
+});
 
 it("T4.3 scopes review to explicit relationships and bounds global churn", async () => {
   await doc("base");
@@ -136,6 +185,50 @@ it("T4.4 streams full records, rechecks same-size changes and ignores incomplete
   await expect(recall({ sessionId })).rejects.toMatchObject({ code: "MEMORY_SESSION_INVALID" });
 });
 
+it("audit: validates the version and provenance of a captured-to-reviewed link", async () => {
+  const { id, file } = await capture();
+  const { sessionId } = await wrap({ artifactRefs: [id] });
+  await reviewArtifacts(cwd, { updates: [{ artifactId: id, nextStatus: "reviewed" }] });
+  const reviewed = JSON.parse(await readFile(file, "utf8"));
+  for (const change of [{ contentHash: "wrong" }, { inputRefs: [] }, { outputRefs: [] }, { evidenceRefs: ["unrelated"] }]) {
+    await writeFile(file, JSON.stringify({ ...reviewed, provenance: { ...reviewed.provenance, ...change } }));
+    for (const args of [{}, { sessionId }]) {
+      const p = await recall(args);
+      expect(p.evidence.links).toEqual({ changed: 1 });
+      expect(p.retrievedHits).toEqual([]);
+    }
+  }
+});
+
+it("audit: editing a replacement must not revive a retired link", async () => {
+  const a = await capture();
+  const b = await capture("replacement");
+  await reviewArtifacts(cwd, { updates: [
+    { artifactId: a.id, nextStatus: "reviewed" },
+    { artifactId: b.id, nextStatus: "reviewed", supersedes: [a.id] },
+  ] });
+  await wrap({ artifactRefs: [a.id, b.id] });
+  expect((await recall()).evidence.links).toEqual({ verified: 1, superseded: 1 });
+  const record = JSON.parse(await readFile(b.file, "utf8"));
+  for (const edit of [{ supersedes: [] }, { confidence: {} }]) {
+    await writeFile(b.file, JSON.stringify({ ...record, ...edit }));
+    const packet = await recall();
+    expect(packet.evidence.links).toEqual({ changed: 1, superseded: 1 });
+    expect(packet.retrievedHits).toEqual([]);
+  }
+});
+
+it("audit: a local observation cannot associate itself with an exact handoff", async () => {
+  const a = await capture();
+  const b = await capture("another observation");
+  for (const artifactRefs of [[a.id], []]) {
+    const { sessionId } = await wrap({ artifactRefs });
+    await writeFile(b.file, JSON.stringify({ ...b.raw, sourceSessionId: sessionId }));
+    expect((await recall({ sessionId })).retrievedHits.map(hit => hit.artifactId)).toEqual(artifactRefs);
+    if (artifactRefs.length) expect((await recall()).retrievedHits.map(hit => hit.artifactId)).toEqual(artifactRefs);
+  }
+});
+
 it("audit: appending and inspecting a committed journal never buffer the entire day", async () => {
   const createdAt = "2026-10-01T01:00:00Z";
   const first = await wrap({ createdAt });
@@ -165,3 +258,56 @@ it("audit: omitting optional ADRs does not block a complete linked action", asyn
   expect(packet.handoff).toEqual({ status: "ready", reasons: [] });
   expect((await recall({ sessionId, budget: 4 })).handoff.reasons).toContain("omitted.relatedDecisions");
 }, 30000);
+
+it("audit: a post-wrap review cannot lose its recorded replacement relationship", async () => {
+  const a = await capture();
+  const b = await capture("replacement");
+  await wrap({ artifactRefs: [a.id, b.id] });
+  await reviewArtifacts(cwd, { updates: [
+    { artifactId: a.id, nextStatus: "reviewed" },
+    { artifactId: b.id, nextStatus: "reviewed", supersedes: [a.id] },
+  ] });
+  expect((await recall()).evidence.links).toEqual({ reviewed: 1, superseded: 1 });
+  const record = JSON.parse(await readFile(b.file, "utf8"));
+  await writeFile(b.file, JSON.stringify({ ...record, supersedes: [] }));
+  const packet = await recall();
+  expect(packet.evidence.links).toEqual({ changed: 1, superseded: 1 });
+  expect(packet.retrievedHits).toEqual([]);
+});
+
+it("audit: use the last recorded review even when a linked file reverts to captured", async () => {
+  const a = await capture();
+  const b = await capture("replacement");
+  await wrap({ artifactRefs: [a.id, b.id] });
+  await reviewArtifacts(cwd, { updates: [
+    { artifactId: a.id, nextStatus: "reviewed" },
+    { artifactId: b.id, nextStatus: "reviewed", supersedes: [a.id] },
+  ] });
+  const reviewed = JSON.parse(await readFile(b.file, "utf8"));
+  for (const edit of [b.raw, { ...reviewed, sourceSessionId: "other" }, { ...reviewed, status: "captured" }]) {
+    await writeFile(b.file, JSON.stringify(edit));
+    const packet = await recall();
+    expect(packet.evidence.links).toEqual({ changed: 1, superseded: 1 });
+    expect(packet.retrievedHits).toEqual([]);
+  }
+  await writeFile(b.file, JSON.stringify(reviewed));
+  await reviewArtifacts(cwd, { updates: [{ artifactId: b.id, nextStatus: "retracted" }] });
+  expect((await recall()).evidence.links).toEqual({ reviewed: 1, inactive: 1 });
+  await writeFile(b.file, JSON.stringify(reviewed));
+  const packet = await recall();
+  expect(packet.handoff.status).toBe("review");
+  expect(packet.retrievedHits.some(hit => hit.artifactId === b.id)).toBe(false);
+});
+
+it.each(["archived", "superseded", "retracted"] as const)("audit: a previously reviewed file cannot undo %s", async nextStatus => {
+  const { id, file } = await capture();
+  await reviewArtifacts(cwd, { updates: [{ artifactId: id, nextStatus: "reviewed" }] });
+  const reviewed = await readFile(file);
+  const { sessionId } = await wrap({ artifactRefs: [id] });
+  expect((await recall({ sessionId })).evidence.links).toEqual({ verified: 1 });
+  await reviewArtifacts(cwd, { updates: [{ artifactId: id, nextStatus }] });
+  await writeFile(file, reviewed);
+  const packet = await recall({ sessionId });
+  expect(packet.handoff.reasons).toContain("link.changed");
+  expect(packet.retrievedHits).toEqual([]);
+});

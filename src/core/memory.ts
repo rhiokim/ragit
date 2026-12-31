@@ -4,12 +4,12 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { assertAllowedKeys, assertRepoRelativePathArray } from "./cliInput.js";
 import { CliView } from "./cliContract.js";
-import { loadArtifactRecord } from "./artifacts.js";
+import { captureArtifactLinks, loadArtifactRecord } from "./artifacts.js";
 import { normalizeEvidence, type EvidenceBaseline, validateRecallSessionId } from "./commandInputs.js";
 import { loadConfig, loadConfigOrDefault } from "./config.js";
 import { decisionFrontmatter, decisionIdentifier, isDecisionSection, normalizeDecisionPolicy, policyKeys } from "./decision-policy.js";
 import { planCanonicalDoc, reconcileDocs } from "./doc-authority.js";
-import { appendLedgerEvent, readWrapEvents } from "./event-ledger.js";
+import { appendLedgerEvent, readWrapEvents, type ReviewIndex } from "./event-ledger.js";
 import { activeRefs, decisionBaseline, reviewDecisions, workingReview } from "./handoff-decisions.js";
 import { RagitOperationalError } from "./errors.js";
 import { toRepoPath } from "./identity.js";
@@ -391,10 +391,10 @@ const verifiedId = /^(\d{4})(\d\d)(\d\d)T\d{6}Z-\d{3}-\d{8,}-v3-[a-f0-9]{24}$/;
 
 type WrapEvents = Awaited<ReturnType<typeof readWrapEvents>>;
 
-const sessionVerifier = (cwd: string, events?: WrapEvents) => {
+const sessionVerifier = (cwd: string, events?: WrapEvents, reviews?: ReviewIndex) => {
   return async (id: string, bytes: Buffer, file: string) => {
     if (!verifiedId.test(id)) return !id.includes("-v3-");
-    events ??= await readWrapEvents(cwd);
+    events ??= await readWrapEvents(cwd, reviews);
     const event = events.get(id);
     if (!event || event.contentHash !== sessionDigest(bytes)) return false;
     try {
@@ -545,6 +545,7 @@ const toWorkingState = (record: SessionWrapRecord): WorkingMemoryState => ({
   linkedDecisionIds: record.linkedDecisionIds,
   decisionRefs: record.decisionRefs,
   workingDecisionIds: record.workingDecisionIds,
+  artifactLinks: record.artifactLinks,
   goal: record.goal,
   summary: record.summary,
   constraints: record.constraints,
@@ -615,17 +616,17 @@ const validateSavedFields = (value: Pick<SessionWrapRecord, "decisions" | "openL
 
 const decodeSession = (value: SessionWrapRecord, sessionId: string): SessionWrapRecord => {
   validateRecallSessionId(sessionId);
-  const { sessionId: storedId, decisionRefs, workingDecisionIds, linkedDecisionIds, ...saved } = value;
+  const { sessionId: storedId, decisionRefs, workingDecisionIds, artifactLinks, linkedDecisionIds, ...saved } = value;
   if (storedId !== sessionId || saved.sourceHeadSha === undefined) throw new Error("Invalid session metadata");
   const input = normalizeSessionWrapInput(saved);
   validateSavedFields(saved);
   if (!input.createdAt) throw new Error("Invalid session timestamp");
-  return { ...input, sessionId, ...(verifiedId.test(sessionId) ? { decisionRefs, workingDecisionIds, linkedDecisionIds } : {}), artifactRefs: input.artifactRefs ?? [],
+  return { ...input, sessionId, ...(verifiedId.test(sessionId) ? { decisionRefs, workingDecisionIds, artifactLinks, linkedDecisionIds } : {}), artifactRefs: input.artifactRefs ?? [],
     createdAt: input.createdAt, sourceHeadSha: input.sourceHeadSha ?? null };
 };
 
 const decodeCurrent = (value: WorkingMemoryState): WorkingMemoryState => {
-  const { latestSessionId, updatedAt, decisionRefs: _refs, workingDecisionIds: _ids, linkedDecisionIds: _linkedIds, ...saved } = value;
+  const { latestSessionId, updatedAt, decisionRefs: _refs, workingDecisionIds: _ids, artifactLinks: _links, linkedDecisionIds: _linkedIds, ...saved } = value;
   if (latestSessionId !== null) validateRecallSessionId(latestSessionId);
   if (saved.sourceHeadSha === undefined || !normalizeTimestamp(updatedAt)) throw new Error("Invalid checkpoint");
   const input = normalizeSessionWrapInput(saved);
@@ -819,6 +820,8 @@ const wrapSession = async (
     rawRecord.decisionRefs = baseline.decisionRefs;
     rawRecord.linkedDecisionIds = baseline.linkedDecisionIds;
     rawRecord.workingDecisionIds = baseline.workingDecisionIds;
+    rawRecord.artifactLinks = existing ? existing.artifactLinks
+      : await captureArtifactLinks(cwd, payload.goal, sourceHeadSha, rawRecord.artifactRefs);
   }
   const admittedRecord = evaluateAdmissionStructuredValue(
     rawRecord,
@@ -936,7 +939,8 @@ export const recallMemory = async (
   const config = await loadConfigOrDefault(cwd);
   const paths = resolveMemoryPaths(cwd, config);
 
-  const verify = sessionVerifier(cwd);
+  const reviews: ReviewIndex = new Map();
+  const verify = sessionVerifier(cwd, undefined, reviews);
   const search = await runUnifiedRetrieval(cwd, {
     query: sanitizedGoal.text,
     topK: config.memory.recall_top_k,
@@ -945,6 +949,7 @@ export const recallMemory = async (
     executionPolicy,
     artifactOptions: {
       mode: "recall",
+      reviews,
       goal,
       sessionId,
       loadWorkingState: (head, warnings) => sessionId === undefined
@@ -954,7 +959,7 @@ export const recallMemory = async (
   });
   const { warnings, hits: retrievedHits } = search;
   if (!search.recall) throw new Error("Recall 상태를 준비하지 못했습니다.");
-  const { working, decisions, scope } = search.recall;
+  const { working, decisions, scope, links } = search.recall;
   const headSha = search.snapshot.resolvedSha;
   const currentRefs = search.snapshotSha ? activeRefs(decisions) : null;
   const decisionReview = reviewDecisions(working, currentRefs, decisions);
@@ -981,12 +986,15 @@ export const recallMemory = async (
   const openLoops = working?.openLoops ?? [];
   const relatedDecisions = uniqueBy([...decisions.working, ...decisionHits], (item) => item.id);
   const reasons = workingReview(working, decisions);
+  for (const state of Object.keys(links ?? {})) {
+    if (state !== "verified" && state !== "reviewed") reasons.push("link." + state);
+  }
   if (decisionReview.status === "changed" || decisionReview.status === "unavailable") reasons.push("adr." + decisionReview.status);
   if (working && !verifiedId.test(working.latestSessionId ?? "")) reasons.push("session.legacy");
   const packet: Omit<RecallPacket, "budget" | "serializedBytes"> = {
     handoff: { status: !working ? "none" : reasons.length ? "review" : "ready", reasons },
     decisionReview,
-    evidence: { scope, headSha, fingerprint, changes },
+    evidence: { scope, headSha, fingerprint, changes, links },
     sessionIntegrity: !working ? "none" : verifiedId.test(working.latestSessionId ?? "") ? "verified" : "legacy",
     goal: sanitizedGoal.text,
     summary: working?.summary ?? null,

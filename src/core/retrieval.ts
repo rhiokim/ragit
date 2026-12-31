@@ -3,8 +3,9 @@ import { cp, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { loadRecallArtifacts, pathForArtifact } from "./artifacts.js";
+import type { ReviewIndex } from "./event-ledger.js";
 import { resolveDecisions } from "./decision-policy.js";
-import type { WorkingMemoryState } from "./memoryTypes.js";
+import type { LinkSummary, WorkingMemoryState } from "./memoryTypes.js";
 import { loadConfig, loadConfigOrDefault } from "./config.js";
 import { isRagitOperationalError, RagitOperationalError, type RagitErrorCode } from "./errors.js";
 import {
@@ -100,6 +101,7 @@ export interface QueryResult {
 }
 
 export interface UnifiedArtifactRetrievalOptions {
+  reviews?: ReviewIndex;
   loadWorkingState?: (head: string | null, warnings: string[]) => Promise<WorkingMemoryState | null>;
   mode: "recall";
   goal?: string;
@@ -127,7 +129,7 @@ export const READ_ONLY_RETRIEVAL_POLICY: Readonly<RetrievalExecutionPolicy> = {
 };
 
 export interface UnifiedRetrievalResult {
-  recall?: { scope: "session" | "goal"; working: WorkingMemoryState | null; decisions: ReturnType<typeof resolveDecisions> };
+  recall?: { links?: LinkSummary; scope: "session" | "goal"; working: WorkingMemoryState | null; decisions: ReturnType<typeof resolveDecisions> };
   snapshotSha: string | null;
   snapshot: SnapshotMetadata;
   hits: RetrievalHit[];
@@ -337,15 +339,16 @@ const buildRecallArtifactCandidates = async (
   goal: string,
   head: string | null,
   session?: Parameters<typeof loadRecallArtifacts>[3],
-): Promise<ArtifactCandidate[]> => {
-  const artifacts = await loadRecallArtifacts(cwd, goal, head, session);
-  return artifacts.map((artifact) => ({
+) => {
+  const { artifacts, links } = await loadRecallArtifacts(cwd, goal, head, session);
+  const candidates: ArtifactCandidate[] = artifacts.map((artifact) => ({
     artifact,
     text: artifact.text,
     sectionTitle: artifact.title,
     path: pathForArtifact(cwd, artifact),
     scopeValue: artifact.searchPolicy === "evidence" ? "evidence" : artifact.artifactScope,
   }));
+  return { candidates, links };
 };
 
 const sourceShaForArtifact = (artifact: ArtifactRecord): string | null =>
@@ -676,12 +679,15 @@ export const runUnifiedRetrieval = async (cwd: string, request: UnifiedRetrieval
     if (request.artifactOptions?.mode === "recall") {
       const sessionId = request.artifactOptions.sessionId ??
         (recall?.scope === "session" ? recall.working?.latestSessionId ?? undefined : undefined);
-      const candidates = await buildRecallArtifactCandidates(
+      const { candidates, links } = await buildRecallArtifactCandidates(
         retrievalRoot,
         request.artifactOptions.goal ?? sanitizedQuery.text,
         snapshot.resolvedSha,
-        sessionId === undefined ? undefined : { id: sessionId, artifactRefs: recall?.working?.artifactRefs ?? [] },
+        sessionId === undefined ? undefined : {
+          reviews: request.artifactOptions.reviews, artifactRefs: recall?.working?.artifactRefs ?? [], artifactLinks: recall?.working?.artifactLinks,
+        },
       );
+      if (recall) recall.links = links;
       const allowsArtifactEmbedding = semanticContext !== null &&
         canUseRemoteEmbedding(config, semanticContext.embeddingProfile, "artifact");
       if (semanticContext !== null && !allowsArtifactEmbedding && candidates.length > 0) {

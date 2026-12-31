@@ -1,5 +1,5 @@
 import type { DecisionPolicy } from "./decision-policy.js";
-import { AdmissionSummary, RedactionSummary, RetrievalHit } from "./types.js";
+import { AdmissionSummary, ArtifactStatus, RedactionSummary, RetrievalHit } from "./types.js";
 import type { SnapshotMetadata } from "./snapshot.js";
 
 export type MemoryOpenLoopStatus = "open" | "blocked" | "in_progress" | "closed";
@@ -90,9 +90,21 @@ export interface SessionWrapInput {
   createdAt?: string;
 }
 
+export interface ArtifactLink {
+  id: string;
+  digest: string;
+  status: ArtifactStatus;
+  version: string;
+  relations: string;
+  superseded?: boolean;
+}
+export type LinkState = "verified" | "reviewed" | "unverified" | "missing" | "changed" | "incompatible" | "superseded" | "inactive";
+export type LinkSummary = Partial<Record<LinkState, number>>;
+
 interface CheckpointBaseline {
   decisionIds?: string[];
   linkedDecisionIds?: string[];
+  artifactLinks?: ArtifactLink[];
   decisionRefs?: DecisionRef[] | null;
   workingDecisionIds?: string[];
 }
@@ -144,7 +156,7 @@ export interface RecallPacket {
     changed: string[];
     retired: string[];
   };
-  evidence: import("./commandInputs.js").EvidenceBaseline & { changes: ("head" | "scope" | "candidates")[] };
+  evidence: import("./commandInputs.js").EvidenceBaseline & { links?: LinkSummary; changes: ("head" | "scope" | "candidates")[] };
   sessionIntegrity: "verified" | "legacy" | "none";
   budget: import("./recall-budget.js").RecallBudget;
   goal: string;

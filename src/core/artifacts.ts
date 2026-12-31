@@ -1,3 +1,4 @@
+import type { ArtifactLink, LinkState, LinkSummary } from "./memoryTypes.js";
 import { createHash } from "node:crypto";
 import { access, appendFile, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
@@ -6,7 +7,7 @@ import { assertAllowedKeys, assertRepoRelativePathArray } from "./cliInput.js";
 import { chunkSections, parseSections } from "./chunk.js";
 import { loadConfig } from "./config.js";
 import { cosineSimilarity, EmbeddingCacheMode, embedText, embedTexts, resolveEmbeddingProfile } from "./embedding.js";
-import { appendLedgerEvent, eventLedgerRepoPath } from "./event-ledger.js";
+import { appendLedgerEvent, eventLedgerRepoPath, type ReviewIndex, type ReviewProof } from "./event-ledger.js";
 import { commitCompatibility, getHeadSha, tryGetGitRoot } from "./git.js";
 import { chunkVersionId, toRepoPath } from "./identity.js";
 import type { IngestTransactionArtifactBinding } from "./ingest-transaction.js";
@@ -784,6 +785,7 @@ export const reviewArtifacts = async (cwd: string, input: ArtifactReviewInput, d
       await persistArtifactRecord(cwd, next, false);
       await appendLedgerEvent(cwd, {
         eventType: "artifact.review",
+        metadata: { status: next.status, supersedes: next.supersedes },
         recordedAt: now,
         goalId: next.goalId,
         episodeId: next.episodeId,
@@ -1198,35 +1200,139 @@ export const searchArtifacts = async (
   };
 };
 
+// Resolve IDs from enumerated files only. Never use a session-supplied ID as a path.
+const recallRecords = async (cwd: string) => {
+  const paths = resolveRagitPaths(cwd);
+  const records = new Map<string, ArtifactRecord>();
+  const invalid = new Set<string>();
+  for (const dir of [paths.sessionArtifactsDir, paths.harnessArtifactsDir]) {
+    for (const file of await listJsonFiles(dir)) {
+      const id = path.basename(file, ".json");
+      try {
+        const record: ArtifactRecord = JSON.parse(await readFile(file, "utf8"));
+        if (records.has(id) || record.artifactId !== id || pathForArtifact(cwd, record) !== file ||
+          typeof record.text !== "string" || typeof record.title !== "string" ||
+          !Array.isArray(record.evidenceRefs) || !record.evidenceRefs.every(ref => typeof ref?.evidenceId === "string") ||
+          typeof record.provenance?.contentHash !== "string" || typeof record.updatedAt !== "string" ||
+          !Number.isFinite(record.confidence) || typeof record.authority !== "string" ||
+          !Array.isArray(record.supersedes) || !record.supersedes.every(ref => typeof ref === "string")) {
+          invalid.add(id);
+        } else records.set(id, record);
+      } catch {
+        invalid.add(id);
+      }
+    }
+  }
+  for (const id of invalid) records.delete(id);
+  return { records, invalid };
+};
+
+const artifactSource = (record: ArtifactRecord) => record.boundHeadSha ?? record.sourceHeadSha ?? record.captureHeadSha;
+
+const artifactLink = (record: ArtifactRecord): ArtifactLink => {
+  const masked = sanitizeStructuredValue([record.title, record.text], "retrieval.hit").value;
+  const digest = createHash("sha256").update(JSON.stringify([
+    ...masked, record.artifactScope, record.kind, record.sourceSessionId, artifactSource(record),
+    record.evidenceRefs.map(ref => ref.evidenceId), record.authority, record.confidence, record.searchPolicy,
+  ])).digest("hex");
+  const relations = createHash("sha256").update(JSON.stringify(record.supersedes)).digest("hex");
+  return { id: record.artifactId, digest, relations, status: record.status, version: record.provenance.contentHash };
+};
+
+export const captureArtifactLinks = async (cwd: string, goal: string, head: string | null, refs: string[]) => {
+  if (!refs.length) return;
+  const { records } = await recallRecords(cwd);
+  const goalId = createGoalId(goal);
+  const compatible = commitCompatibility(cwd, head);
+  const links: ArtifactLink[] = [];
+  const retired = new Set<string>();
+  for (const record of records.values()) {
+    if (record.goalId === goalId && record.status === "reviewed" && await compatible(artifactSource(record))) {
+      for (const target of record.supersedes) retired.add(target);
+    }
+  }
+  for (const id of new Set(refs)) {
+    const record = records.get(id);
+    if (record && record.goalId === goalId && await compatible(artifactSource(record))) {
+      links.push({ ...artifactLink(record), superseded: retired.has(id) || undefined });
+    }
+  }
+  return links;
+};
+
+const linkState = (record: ArtifactRecord, baseline?: ArtifactLink, proof?: ReviewProof): LinkState => {
+  if (!baseline) return "unverified";
+  if (baseline.superseded || record.status === "superseded") return "superseded";
+  if (proof && proof.sessionId === record.sourceSessionId && proof.status !== record.status) return "changed";
+  if (record.status !== "captured" && record.status !== "reviewed") return "inactive";
+  const current = artifactLink(record);
+  if (baseline.digest !== current.digest) return "changed";
+  if (baseline.status === "captured" && record.status === "reviewed") {
+    if (!proof || proof.recordedAt !== record.updatedAt || proof.goalId !== record.goalId ||
+        proof.sessionId !== record.sourceSessionId || proof.sourceHeadSha !== record.sourceHeadSha ||
+        JSON.stringify(proof.supersedes) !== JSON.stringify(record.supersedes)) return "changed";
+    const expected = createProvenance("artifact.review", [record.artifactId], [record.artifactId],
+      record.evidenceRefs.map(ref => ref.evidenceId));
+    const actual = record.provenance;
+    const matches = actual.operation === expected.operation && actual.contentHash === expected.contentHash &&
+      actual.actor === expected.actor && actual.producer === expected.producer &&
+      (["inputRefs", "outputRefs", "evidenceRefs"] as const).every(key =>
+        JSON.stringify(actual[key]) === JSON.stringify(expected[key]));
+    return matches ? "reviewed" : "changed";
+  }
+  return baseline.version === current.version && baseline.status === current.status &&
+    baseline.relations === current.relations ? "verified" : "changed";
+};
+
 export const loadRecallArtifacts = async (
   cwd: string,
   goal: string,
   head: string | null,
-  session?: { id: string; artifactRefs: string[] },
-): Promise<ArtifactRecord[]> => {
+  session?: { reviews?: ReviewIndex; artifactRefs: string[]; artifactLinks?: ArtifactLink[] },
+) => {
+  const { records, invalid } = await recallRecords(cwd);
   const goalId = createGoalId(goal);
   const compatible = commitCompatibility(cwd, head);
   const reviewed: ArtifactRecord[] = [];
   const captured: ArtifactRecord[] = [];
-  for (const artifact of await listArtifactRecords(cwd, { statuses: ["captured", "reviewed"] })) {
-    if (artifact.goalId !== goalId) continue;
-    const source = artifact.boundHeadSha ?? artifact.sourceHeadSha ?? artifact.captureHeadSha;
-    if (!(await compatible(source))) continue;
-    if (artifact.status === "reviewed") {
-      reviewed.push(artifact);
-    } else if (artifact.sourceSessionId && ["feedback", "failure", "openLoop"].includes(artifact.kind)) {
-      captured.push(artifact);
-    }
+  const links: LinkSummary = {};
+  const refs = new Set(session?.artifactRefs);
+  const saved = new Map(session?.artifactLinks?.map(link => [link.id, link]));
+  const states = new Map<string, LinkState>();
+  for (const id of refs) {
+    const record = records.get(id);
+    if (!record) states.set(id, invalid.has(id) ? "changed" : "missing");
+    else if (record.goalId !== goalId || !await compatible(artifactSource(record))) states.set(id, "incompatible");
+    else states.set(id, linkState(record, saved.get(id), session?.reviews?.get(id)));
   }
-  const superseded = new Set(reviewed.flatMap((artifact) => artifact.supersedes));
+  for (const artifact of records.values()) {
+    if (artifact.goalId !== goalId || !await compatible(artifactSource(artifact))) continue;
+    const state = states.get(artifact.artifactId);
+    if (state && state !== "verified" && state !== "reviewed") continue;
+    if (artifact.status === "reviewed") reviewed.push(artifact);
+    else if (artifact.status === "captured" && artifact.sourceSessionId &&
+      ["feedback", "failure", "openLoop"].includes(artifact.kind)) captured.push(artifact);
+    else if (state) states.set(artifact.artifactId, "inactive");
+  }
+  const superseded = new Set(reviewed.flatMap(artifact => artifact.supersedes));
+  // Losing or editing a reviewed replacement must not revive its predecessor.
+  for (const proof of session?.reviews?.values() ?? []) {
+    if (proof.goalId !== goalId || !await compatible(proof.sourceHeadSha)) continue;
+    if (proof.status !== "reviewed") continue;
+    for (const target of proof.supersedes) if (refs.has(target)) superseded.add(target);
+  }
+  for (const [id, state] of states) {
+    const outcome = superseded.has(id) && (state === "verified" || state === "reviewed") ? "superseded" : state;
+    links[outcome] = (links[outcome] ?? 0) + 1;
+  }
   const latest = captured.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.sourceSessionId;
   const relevant = session
-    ? [...reviewed, ...captured].filter(
-        (artifact) => artifact.sourceSessionId === session.id || session.artifactRefs.includes(artifact.artifactId),
-      )
-    : [...reviewed, ...captured.filter((artifact) => artifact.sourceSessionId === latest)];
-  return relevant
-    .filter((artifact) => !superseded.has(artifact.artifactId));
+    ? [...reviewed, ...captured].filter(artifact => refs.has(artifact.artifactId))
+    : [...reviewed, ...captured.filter(artifact => artifact.sourceSessionId === latest)];
+  return {
+    artifacts: relevant.filter(artifact => !superseded.has(artifact.artifactId)),
+    links: refs.size ? links : undefined,
+  };
 };
 
 export const countArtifactState = async (cwd: string): Promise<{
