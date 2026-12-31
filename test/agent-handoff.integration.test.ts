@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { sessionMaterialize } from "../src/core/artifacts.js";
-import { recallMemory, runMemoryWrap } from "../src/core/memory.js";
+import { formatRecallPacket, recallMemory, runMemoryWrap } from "../src/core/memory.js";
 
 const goal = "restore checkout";
 const wrap = (summary: string, artifactRefs: string[] = [], selectedGoal = goal) => ({
@@ -57,7 +57,24 @@ describe("agent handoff", () => {
     expect(limited.budget.omitted.summary).toBe(1);
     expect(limited.warnings.join(" ")).toContain("--session-id " + first.sessionId);
     const retry = await recallMemory(cwd, goal, { sessionId: first.sessionId, budget: limited.budget.required });
+    expect(retry.packet.latestSessionId).toBe(first.sessionId);
     expect(retry.packet.summary).toBe("First checkpoint");
+  });
+
+  it("P1 masks the requested session in every view after a newer wrap of the same goal", async () => {
+    const token = "sk-abcdefghijklmnopqrstuvwxyz123456";
+    const first = await runMemoryWrap(cwd, wrap(`First checkpoint token=${token}`));
+    await runMemoryWrap(cwd, wrap("Later checkpoint"));
+
+    const { packet } = await recallMemory(cwd, goal, { sessionId: first.sessionId });
+    expect(packet.latestSessionId).toBe(first.sessionId);
+    for (const view of ["minimal", "default", "full"] as const) {
+      const { json, markdown } = formatRecallPacket(packet, view);
+      expect(JSON.parse(json).summary).toContain("First checkpoint");
+      expect(markdown).toContain("First checkpoint");
+      expect(json + markdown).not.toContain(token);
+      expect(json + markdown).not.toContain("Later checkpoint");
+    }
   });
 
   it("P1 rejects missing, malformed, foreign-goal and sibling-branch sessions without falling back", async () => {
