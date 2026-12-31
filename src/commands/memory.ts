@@ -21,6 +21,7 @@ export const runMemoryWrapCommand = async (
   const text = [
     "# ragit memory wrap",
     `- session_id: ${result.sessionId}`,
+    `- session_digest: ${result.sessionDigest}`,
     `- session_path: ${result.sessionPath}`,
     `- current_path: ${result.currentPath}`,
     `- open_loops_path: ${result.openLoopsPath}`,

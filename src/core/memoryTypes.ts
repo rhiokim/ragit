@@ -118,6 +118,7 @@ export interface OpenLoopRegistry {
 }
 
 export interface RecallPacket {
+  sessionIntegrity: "verified" | "legacy" | "none";
   budget: import("./recall-budget.js").RecallBudget;
   goal: string;
   summary: string | null;
@@ -136,6 +137,7 @@ export interface RecallPacket {
 }
 
 export interface MemoryWrapResult {
+  sessionDigest: string;
   sessionId: string;
   sessionPath: string;
   currentPath: string;

@@ -519,7 +519,7 @@ const COMMAND_SPECS: CommandDescribeSpec[] = [
     options: [
       { name: "--input", type: "path", description: "JSON 입력 파일 경로 또는 -" },
       { name: "--top-k", type: "number", description: "검색 결과 개수", defaultValue: 5 },
-      { name: "--scope", type: "enum", description: "검색 범위", enum: ["durable", "session", "harness", "evidence", "all"], defaultValue: "durable" },
+      { name: "--scope", type: "enum", description: "검색 범위", enum: ["durable", "session", "harness", "all"], defaultValue: "durable" },
       { name: "--at", type: "string", description: "조회할 snapshot SHA 또는 prefix" },
       { name: "--view", type: "enum", description: "출력 축소 수준", enum: ["minimal", "default", "full"], defaultValue: "default" },
       { name: "--explain", type: "boolean", description: "점수 구성과 기여도를 출력" },
@@ -620,7 +620,7 @@ const COMMAND_SPECS: CommandDescribeSpec[] = [
     options: [
       { name: "--input", type: "path", description: "JSON 입력 파일 경로 또는 -" },
       { name: "--budget", type: "number", description: "공백 구분 콘텐츠 단위 기준의 양의 안전한 정수 예산", defaultValue: 1200 },
-      { name: "--scope", type: "enum", description: "검색 범위", enum: ["durable", "session", "harness", "evidence", "all"], defaultValue: "durable" },
+      { name: "--scope", type: "enum", description: "검색 범위", enum: ["durable", "session", "harness", "all"], defaultValue: "durable" },
       { name: "--at", type: "string", description: "조회할 snapshot SHA 또는 prefix" },
       { name: "--view", type: "enum", description: "출력 축소 수준", enum: ["minimal", "default", "full"], defaultValue: "default" },
       { name: "--format", type: "enum", description: "출력 형식", enum: ["text", "json", "both"], defaultValue: "both" },
@@ -791,7 +791,7 @@ const COMMAND_SPECS: CommandDescribeSpec[] = [
     mutating: true,
     supportsDryRun: true,
     supportsRawJsonInput: true,
-    outputSchemaSummary: ["sessionId", "sessionPath", "currentPath", "openLoopsPath", "sourceHeadSha", "dryRun", "admission"],
+    outputSchemaSummary: ["sessionId", "sessionDigest", "sessionPath", "currentPath", "openLoopsPath", "sourceHeadSha", "dryRun", "admission"],
     arguments: [],
     options: [
       { name: "--input", type: "path", required: true, description: "JSON 입력 파일 경로 또는 -" },
@@ -813,7 +813,7 @@ const COMMAND_SPECS: CommandDescribeSpec[] = [
     mutating: false,
     supportsDryRun: false,
     supportsRawJsonInput: true,
-    outputSchemaSummary: ["goal", "summary", "latestSessionId", "sourceHeadSha", "budget", "snapshot", "constraints", "openLoops", "relatedDecisions", "retrievedHits", "nextActions", "redactionSummary"],
+    outputSchemaSummary: ["goal", "summary", "sessionIntegrity", "latestSessionId", "sourceHeadSha", "budget", "snapshot", "constraints", "openLoops", "relatedDecisions", "retrievedHits", "nextActions", "redactionSummary"],
     arguments: [{ name: "goal", type: "string", required: false, description: "--input을 사용하지 않을 때 필요한 목표" }],
     options: [
       { name: "--input", type: "path", description: "goal, sessionId, budget을 받는 JSON 파일 또는 -" },

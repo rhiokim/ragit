@@ -286,6 +286,37 @@ export const appendLedgerEvent = async (
   return { event, path: toRepoPath(cwd, target), appended };
 };
 
+// Only newline-terminated wrap records can attest to a completed checkpoint.
+export const readWrapEvents = async (cwd: string) => {
+  const { eventDir } = resolveRagitPaths(cwd);
+  const files = await readdir(eventDir, { withFileTypes: true }).catch(error => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  const events = new Map<string, RagitEventRecord | null>();
+  for (const file of files) {
+    if (!file.isFile() || !file.name.endsWith(".jsonl")) continue;
+    const content = await readFile(path.join(eventDir, file.name), "utf8");
+    for (const line of content.split("\n").slice(0, -1)) {
+      if (!line.includes("memory.wrap")) continue;
+      let event: RagitEventRecord;
+      try { event = JSON.parse(line); } catch { continue; }
+      if (event?.eventType !== "memory.wrap" || typeof event.sessionId !== "string") continue;
+      const id = event.sessionId;
+      // Reserve even an invalid or duplicate ID. It cannot authorize a replay.
+      const duplicate = events.has(id);
+      events.set(id, null);
+      if (duplicate || event.version !== 1 || event.provenance?.operation !== "memory.wrap") continue;
+      try {
+        if (file.name === toDayKey(event.recordedAt) + ".jsonl" && createEventId(event) === event.eventId) {
+          events.set(id, event);
+        }
+      } catch { /* A malformed event is not evidence of completion. */ }
+    }
+  }
+  return events;
+};
+
 export const readLedgerEvents = async (cwd: string): Promise<RagitEventRecord[]> => {
   const paths = resolveRagitPaths(cwd);
   let files: string[];
