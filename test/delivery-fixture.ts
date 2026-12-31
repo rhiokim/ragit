@@ -6,6 +6,7 @@ import { runIngest } from "../src/core/ingest.js";
 import { normalizeSessionWrapInput, recallMemory, runMemoryWrap } from "../src/core/memory.js";
 
 export const goal = "checkout retry";
+export const prohibition = "확인 🧾 ".repeat(70) + "승인 전 재시도 금지";
 export const approval = "Inspect bank ledger. ".repeat(64) + "Manual approval required";
 export const input = (extra: object = {}) => normalizeSessionWrapInput({
   goal, summary: "resume", constraints: [], openLoops: [], decisions: [], nextActions: ["inspect"], ...extra,
