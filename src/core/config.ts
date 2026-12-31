@@ -227,6 +227,15 @@ export const loadConfig = async (cwd: string): Promise<RagitConfig> => {
   return parseToml(content);
 };
 
+export const loadConfigOrDefault = async (cwd: string): Promise<RagitConfig> => {
+  try {
+    return await loadConfig(cwd);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return defaultConfig();
+  }
+};
+
 export const writeConfig = async (cwd: string, config: RagitConfig): Promise<void> => {
   const configPath = path.join(cwd, CONFIG_PATH);
   await writeFile(configPath, stringifyToml(config), "utf8");

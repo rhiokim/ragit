@@ -5,7 +5,7 @@ import path from "node:path";
 import { loadRecallArtifacts, pathForArtifact } from "./artifacts.js";
 import { resolveDecisions } from "./decision-policy.js";
 import type { WorkingMemoryState } from "./memoryTypes.js";
-import { loadConfig } from "./config.js";
+import { loadConfig, loadConfigOrDefault } from "./config.js";
 import { isRagitOperationalError, RagitOperationalError, type RagitErrorCode } from "./errors.js";
 import {
   bootstrapCanonicalStoreAtPath,
@@ -36,6 +36,7 @@ import {
   cosineSimilarity,
   embedText,
   embedTexts,
+  EmbeddingCacheMissError,
   resolveEmbeddingProfile,
   toEmbeddingContract,
   type EmbeddingCacheMode,
@@ -589,7 +590,7 @@ export const runUnifiedRetrieval = async (cwd: string, request: UnifiedRetrieval
     }
   }
 
-  const config = await loadConfig(retrievalRoot);
+  const config = await (recallMode ? loadConfigOrDefault(retrievalRoot) : loadConfig(retrievalRoot));
   let recall: UnifiedRetrievalResult["recall"];
   if (request.artifactOptions?.loadWorkingState) {
     const working = await request.artifactOptions.loadWorkingState(snapshot.resolvedSha, warnings);
@@ -633,12 +634,19 @@ export const runUnifiedRetrieval = async (cwd: string, request: UnifiedRetrieval
         embeddingProfile,
         request.executionPolicy,
       );
-      semanticContext = {
-        queryEmbedding: await embedText(sanitizedQuery.text, embeddingProfile, embeddingOptions),
-        embeddingProfile,
-        embeddingOptions,
-        config,
-      };
+      try {
+        semanticContext = {
+          queryEmbedding: await embedText(sanitizedQuery.text, embeddingProfile, embeddingOptions),
+          embeddingProfile,
+          embeddingOptions,
+          config,
+        };
+      } catch (error) {
+        if (!recallMode || !(error instanceof EmbeddingCacheMissError)) throw error;
+        snapshotSha = null;
+        snapshot = { ...snapshot, status: "unavailable" };
+        warnings.push("[EMBEDDING_CACHE_MISS] 검색 임베딩 cache가 없어 작업 기억과 로컬 근거만 복원했습니다.");
+      }
     }
     const hits: RetrievalHit[] = [];
 
@@ -675,15 +683,14 @@ export const runUnifiedRetrieval = async (cwd: string, request: UnifiedRetrieval
       if (semanticContext !== null && !allowsArtifactEmbedding && candidates.length > 0) {
         warnings.push("security policy 때문에 artifact/evidence semantic embedding을 건너뛰고 keyword fallback으로 검색했습니다.");
       }
-      hits.push(
-        ...(await buildArtifactHits(
-          retrievalRoot,
-          sanitizedQuery.text,
-          config.retrieval.alpha,
-          candidates,
-          semanticContext,
-        )),
-      );
+      const artifactHits = await buildArtifactHits(
+        retrievalRoot, sanitizedQuery.text, config.retrieval.alpha, candidates, semanticContext,
+      ).catch((error: unknown) => {
+        if (!(error instanceof EmbeddingCacheMissError)) throw error;
+        warnings.push("[EMBEDDING_CACHE_MISS] 기록 임베딩 cache가 없어 키워드로 로컬 근거를 조회했습니다.");
+        return buildArtifactHits(retrievalRoot, sanitizedQuery.text, config.retrieval.alpha, candidates, null);
+      });
+      hits.push(...artifactHits);
     }
 
     const finalizedHits = finalizeHits(hits, topK);

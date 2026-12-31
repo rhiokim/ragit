@@ -101,7 +101,7 @@ export const createReadCommandExecutor = (
     const { goal, sessionId, budget } = normalizeRecallCommandInput(value);
     const view = normalizeCliView(options.view, "default");
     const { packet } = await dependencies.recallMemory(cwd, goal, {
-      sessionId, budget,
+      sessionId, budget, executionPolicy: options.executionPolicy,
     });
     return {
       view,

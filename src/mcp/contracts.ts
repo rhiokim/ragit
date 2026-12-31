@@ -4,8 +4,11 @@ import { assertAllowedKeys, assertNoControlCharacters } from "../core/cliInput.j
 import {
   normalizeContextPackCommandInput,
   normalizeQueryCommandInput,
+  normalizeRecallCommandInput,
+  RECALL_SESSION_ID_PATTERN,
   type ContextPackCommandInput,
   type QueryCommandInput,
+  type RecallCommandInput,
 } from "../core/commandInputs.js";
 import { EmbeddingCacheMissError } from "../core/embedding.js";
 import {
@@ -13,12 +16,15 @@ import {
   type RagitErrorCategory,
   type RagitErrorPayload,
 } from "../core/errors.js";
+import { DEFAULT_RECALL_BUDGET, validateRecallBudget } from "../core/recall-budget.js";
+import { sanitizeKnowledgeText } from "../core/security.js";
 import { RAGIT_VERSION } from "../core/version.js";
 
 export const RAGIT_MCP_TOOL_NAMES = [
   "ragit_status",
   "ragit_query",
   "ragit_context_pack",
+  "ragit_memory_recall",
 ] as const;
 
 export type RagitMcpToolName = typeof RAGIT_MCP_TOOL_NAMES[number];
@@ -42,6 +48,8 @@ const VIEW_SCHEMA = {
   type: "string",
   enum: ["minimal", "default", "full"],
 } as const;
+
+const MAX_MCP_BUDGET = 32_000;
 
 export const RAGIT_MCP_TOOLS: Tool[] = [
   {
@@ -79,9 +87,25 @@ export const RAGIT_MCP_TOOLS: Tool[] = [
       type: "object",
       properties: {
         goal: { type: "string", minLength: 1 },
-        budget: { type: "integer", minimum: 1, maximum: 32_000 },
+        budget: { type: "integer", minimum: 1, maximum: MAX_MCP_BUDGET },
         at: { type: "string", minLength: 1 },
         scope: RETRIEVAL_SCOPE_SCHEMA,
+        view: VIEW_SCHEMA,
+      },
+      required: ["goal"],
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY_ANNOTATIONS,
+  },
+  {
+    name: "ragit_memory_recall",
+    description: "Resume work from the latest compatible state or an exact local handoff session.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        goal: { type: "string", minLength: 1 },
+        sessionId: { type: "string", pattern: RECALL_SESSION_ID_PATTERN },
+        budget: { type: "integer", minimum: 1, maximum: MAX_MCP_BUDGET },
         view: VIEW_SCHEMA,
       },
       required: ["goal"],
@@ -279,6 +303,18 @@ export const normalizeMcpContextPackInput = (
   assertAllowedKeys(raw, ["goal", "budget", "at", "scope", "view"], "ragit_context_pack");
   const { view, ...commandValue } = raw;
   const input = normalizeContextPackCommandInput(commandValue);
-  assertBoundedSafeInteger(input.budget, 32_000, "ragit_context_pack.budget");
+  assertBoundedSafeInteger(input.budget, MAX_MCP_BUDGET, "ragit_context_pack.budget");
+  return { input, view: normalizeView(view) };
+};
+
+export const normalizeMcpMemoryRecallInput = (
+  value: unknown,
+): { input: RecallCommandInput; view: CliView } => {
+  const raw = requirePlainObject(value, "ragit_memory_recall");
+  assertNoControlCharacters(raw, "ragit_memory_recall");
+  const { view, ...commandValue } = raw;
+  const input = normalizeRecallCommandInput(commandValue);
+  assertBoundedSafeInteger(input.budget, MAX_MCP_BUDGET, "ragit_memory_recall.budget");
+  validateRecallBudget(sanitizeKnowledgeText(input.goal, "memory.recall", "goal").text, input.budget ?? DEFAULT_RECALL_BUDGET);
   return { input, view: normalizeView(view) };
 };

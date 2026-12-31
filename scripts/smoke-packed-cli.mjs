@@ -160,10 +160,11 @@ try {
     throw new Error("packed CLI help output does not contain the usage header.");
   }
 
-  const runInstalled = (args) =>
+  const runInstalled = (args, input) =>
     execFileSync(binPath, args, {
       cwd: repositoryDir,
       encoding: "utf8",
+      input,
       stdio: "pipe",
     });
 
@@ -276,6 +277,16 @@ try {
     "restored query snapshot.resolvedSha",
   );
 
+  const goal = "packed snapshot contract";
+  const receipt = parseJson(runInstalled(["memory", "wrap", "--input", "-", "--format", "json"], JSON.stringify({
+    goal,
+    summary: "Handoff ready",
+    constraints: [],
+    decisions: [],
+    openLoops: [],
+    nextActions: ["Verify the packed CLI"],
+  })), "packed memory wrap");
+
   const stderrChunks = [];
   const mcpTransport = new StdioClientTransport({
     command: mcpBinPath,
@@ -289,7 +300,7 @@ try {
 
   const listed = await callPreservingBytes(() => mcpClient.listTools());
   const toolNames = listed.tools.map((tool) => tool.name);
-  if (JSON.stringify(toolNames) !== JSON.stringify(["ragit_status", "ragit_query", "ragit_context_pack"])) {
+  if (JSON.stringify(toolNames) !== JSON.stringify(["ragit_status", "ragit_query", "ragit_context_pack", "ragit_memory_recall"])) {
     throw new Error(`packed MCP tool list mismatch: ${JSON.stringify(toolNames)}`);
   }
 
@@ -310,6 +321,15 @@ try {
       arguments: { goal: "packed snapshot contract", budget: 120 },
     }));
   assertMcpSuccess(mcpContext, "ragit_context_pack");
+
+  const recall = await callPreservingBytes(() =>
+    mcpClient.callTool({
+      name: "ragit_memory_recall",
+      arguments: { goal, sessionId: receipt.data.sessionId, budget: 120 },
+    }));
+  assertMcpSuccess(recall, "ragit_memory_recall");
+  assertEqual(recall.structuredContent.data.latestSessionId, receipt.data.sessionId, "packed MCP session ID");
+  assertEqual(recall.structuredContent.data.summary, "Handoff ready", "packed MCP progress");
 
   await mcpClient.close();
   mcpClient = null;

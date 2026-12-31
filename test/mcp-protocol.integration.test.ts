@@ -9,6 +9,7 @@ import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { defaultConfig, writeConfig } from "../src/core/config.js";
 import { runIngest } from "../src/core/ingest.js";
+import { runMemoryWrap } from "../src/core/memory.js";
 import { ensureRagitStructure } from "../src/core/project.js";
 import {
   MCP_HELP_TEXT,
@@ -145,6 +146,7 @@ describe("ragit-mcp stdio protocol", () => {
         "ragit_status",
         "ragit_query",
         "ragit_context_pack",
+        "ragit_memory_recall",
       ]);
 
       const status = envelopeFor(await callPreservingBytes(cwd, () =>
@@ -182,6 +184,47 @@ describe("ragit-mcp stdio protocol", () => {
     },
     30_000,
   );
+
+  it("P2 restores a named handoff over stdio with the same output as CLI JSON", async () => {
+    const cwd = await createIndexedRepository();
+    const goal = "restore MCP handoff";
+    const payload = { goal, summary: "Migration ready", constraints: ["Preserve every byte"],
+      decisions: [], openLoops: [], nextActions: ["Check tests"], promotionCandidates: [] };
+    const first = await runMemoryWrap(cwd, payload);
+    await runMemoryWrap(cwd, { ...payload, summary: "Later work" });
+    const input = { goal, sessionId: first.sessionId, budget: 90 };
+    const { client } = await openStdioClient(cwd);
+    const output = execFileSync(process.execPath,
+      ["--import", "tsx", "src/cli-entry.ts", "memory", "recall", "--input", "-", "--cwd", cwd, "--format", "json"],
+      { encoding: "utf8", input: JSON.stringify(input) });
+    const cli = JSON.parse(output);
+    const result = envelopeFor(await callPreservingBytes(cwd, () =>
+      client.callTool({ name: "ragit_memory_recall", arguments: input })));
+    expect(result).toMatchObject({
+      ok: true, data: { latestSessionId: first.sessionId, summary: "Migration ready" },
+    });
+    expect({ ...result.data as object, createdAt: null }).toEqual({ ...cli.data, createdAt: null });
+    for (const arguments_ of [{}, { ...input, budget: 32001 }, { ...input, budget: 1 }, { ...input, cwd: "/tmp" },
+      { ...input, sessionId: "../current" }]) {
+      const invalid = envelopeFor(await callPreservingBytes(cwd, () =>
+        client.callTool({ name: "ragit_memory_recall", arguments: arguments_ })));
+      expect(invalid.error).toMatchObject({ code: "MCP_INVALID_INPUT" });
+    }
+    const missing = envelopeFor(await callPreservingBytes(cwd, () =>
+      client.callTool({ name: "ragit_memory_recall", arguments: { goal, sessionId: "missing-session" } })));
+    expect(missing.error).toMatchObject({ code: "MEMORY_SESSION_NOT_FOUND" });
+  }, 30_000);
+
+  it("P2 returns an empty degraded recall without initializing a plain repository", async () => {
+    const cwd = await createPlainGitRepository();
+    const { client } = await openStdioClient(cwd);
+    const result = envelopeFor(await callPreservingBytes(cwd, () =>
+      client.callTool({ name: "ragit_memory_recall", arguments: { goal: "new task" } })));
+    expect(result).toMatchObject({
+      ok: true, data: { goal: "new task", latestSessionId: null, snapshot: { status: "unavailable" } },
+    });
+    await expect(access(path.join(cwd, ".ragit"))).rejects.toThrow();
+  });
 
   it("does not create .ragit while reporting status for a plain Git repository", async () => {
     const cwd = await createPlainGitRepository();

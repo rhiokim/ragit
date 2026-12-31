@@ -65,7 +65,7 @@ pnpm ragit memory recall [goal] \
 
 ### 두 에이전트 간 인계
 
-같은 체크아웃의 에이전트끼리 목표와 `memory wrap`이 반환한 `sessionId`를 전달합니다. 받는 에이전트는 명령줄의 `--session-id` 또는 JSON의 `sessionId`로 그 세션을 요청합니다. 응답의 `latestSessionId`가 요청한 ID입니다. 현재 HEAD의 스냅샷을 검색하고, 로컬 근거는 그 세션에 연결된 항목만 포함합니다.
+같은 체크아웃의 에이전트끼리 목표와 `memory wrap`이 반환한 `sessionId`를 전달합니다. 받는 에이전트는 명령줄의 `--session-id`, JSON의 `sessionId`, 또는 MCP의 `ragit_memory_recall`로 그 세션을 요청합니다. 응답의 `latestSessionId`가 요청한 ID입니다. 현재 HEAD의 스냅샷을 검색하고, 로컬 근거는 그 세션에 연결된 항목만 포함합니다.
 
 요청한 기록이 없으면 `MEMORY_SESSION_NOT_FOUND`, 손상되면 `MEMORY_SESSION_INVALID`, 현재 목표나 커밋 계보와 맞지 않으면 `MEMORY_SESSION_INCOMPATIBLE`을 반환합니다. 세션 기록은 체크아웃의 로컬 상태에 저장됩니다.
 

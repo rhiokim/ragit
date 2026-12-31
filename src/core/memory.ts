@@ -6,7 +6,7 @@ import { assertAllowedKeys, assertRepoRelativePathArray } from "./cliInput.js";
 import { CliView } from "./cliContract.js";
 import { loadArtifactRecord } from "./artifacts.js";
 import { validateRecallSessionId } from "./commandInputs.js";
-import { CONFIG_PATH, defaultConfig, loadConfig } from "./config.js";
+import { loadConfig, loadConfigOrDefault } from "./config.js";
 import { decisionFrontmatter, decisionIdentifier, isDecisionSection, normalizeDecisionPolicy, policyKeys } from "./decision-policy.js";
 import { planCanonicalDoc, reconcileDocs } from "./doc-authority.js";
 import { appendLedgerEvent } from "./event-ledger.js";
@@ -29,7 +29,7 @@ import {
 import { withMemoryWrite, type MemoryWrite } from "./memory-write.js";
 import { ensureRagitStructure } from "./project.js";
 import { budgetRecall, DEFAULT_RECALL_BUDGET, validateRecallBudget } from "./recall-budget.js";
-import { runUnifiedRetrieval } from "./retrieval.js";
+import { runUnifiedRetrieval, type RetrievalExecutionPolicy } from "./retrieval.js";
 import { projectRetrievalHits } from "./output.js";
 import { RagitConfig, RetrievalHit } from "./types.js";
 import { RAGIT_VERSION } from "./version.js";
@@ -101,9 +101,6 @@ const normalizeTimestamp = (value: unknown): string | undefined => {
   }
   return new Date(timestamp).toISOString();
 };
-
-const memoryConfig = async (cwd: string): Promise<RagitConfig> =>
-  (await fileExists(path.join(cwd, CONFIG_PATH))) ? loadConfig(cwd) : defaultConfig();
 
 const stableId = (...parts: string[]): string => createHash("sha1").update(parts.join(":")).digest("hex");
 const createGoalId = (goal: string): string => `goal_${stableId(goal).slice(0, 12)}`;
@@ -637,7 +634,7 @@ export const loadLatestSessionWrap = async (cwd: string): Promise<SessionWrapRec
 
 export const runMemoryWrap = async (cwd: string, input: SessionWrapInput, dryRun = false): Promise<MemoryWrapResult> => {
   const payload = normalizeSessionWrapInput(input);
-  const config = await memoryConfig(cwd);
+  const config = await loadConfigOrDefault(cwd);
   assertKnowledgeWriteSecurity(config, "memory.wrap", dryRun);
   const execute = (write?: MemoryWrite) => wrapSession(cwd, config, payload, write);
   return dryRun ? execute() : withMemoryWrite(cwd, "memory-wrap", execute);
@@ -771,21 +768,24 @@ const wrapSession = async (
 export const recallMemory = async (
   cwd: string,
   goal: string,
-  { budget = DEFAULT_RECALL_BUDGET, sessionId }: { budget?: number; sessionId?: string } = {},
+  { budget = DEFAULT_RECALL_BUDGET, sessionId, executionPolicy }: {
+    budget?: number;
+    sessionId?: string;
+    executionPolicy?: RetrievalExecutionPolicy;
+  } = {},
 ): Promise<{ packet: RecallPacket; markdown: string; json: string }> => {
   const sanitizedGoal = sanitizeKnowledgeText(goal, "memory.recall", "goal");
   validateRecallBudget(sanitizedGoal.text, budget);
   if (sessionId !== undefined) validateRecallSessionId(sessionId);
-  await ensureRagitStructure(cwd);
-  const config = await loadConfig(cwd);
+  const config = await loadConfigOrDefault(cwd);
   const paths = resolveMemoryPaths(cwd, config);
-  await ensureMemoryLayout(paths);
 
   const search = await runUnifiedRetrieval(cwd, {
     query: sanitizedGoal.text,
     topK: config.memory.recall_top_k,
     includeSnapshot: true,
     scope: "durable",
+    executionPolicy,
     artifactOptions: {
       mode: "recall",
       goal,
@@ -895,7 +895,7 @@ ${tasks.map((item) => `- ${item}`).join("\n")}
 
 export const promoteMemory = async (cwd: string, payload: PromotionBatchInput, dryRun = false): Promise<MemoryPromoteResult> => {
   const input = normalizePromotionBatchInput(payload);
-  const config = await memoryConfig(cwd);
+  const config = await loadConfigOrDefault(cwd);
   assertKnowledgeWriteSecurity(config, "memory.promote", dryRun);
   const promotedAt = new Date().toISOString();
   const reserved = new Set<string>();

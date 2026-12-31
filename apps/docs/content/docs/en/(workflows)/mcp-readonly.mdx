@@ -42,17 +42,18 @@ The transport is stdio only. There is no HTTP or SSE listener, remote transport,
 
 ## Available Tools
 
-The server lists exactly three tools:
+The server exposes four tools.
 
 | Tool | Required input | Bounds and optional input |
 | --- | --- | --- |
 | `ragit_status` | none; pass `{}` | No additional fields |
 | `ragit_query` | `question` | `topK` 1–50; optional `at`, `scope`, `view`, and `explain` |
 | `ragit_context_pack` | `goal` | `budget` 1–32,000; optional `at`, `scope`, and `view` |
+| `ragit_memory_recall` | `goal` | `budget` 1–32,000, optional `sessionId` and `view` |
 
 `scope` accepts `durable`, `session`, `harness`, `evidence`, or `all`. `view` accepts `minimal`, `default`, or `full`. Inputs are strict: unknown fields, fractional bounds, empty required strings, and control characters are rejected with a structured `MCP_INVALID_INPUT` error.
 
-The query and context-pack results reuse the CLI's snapshot selection, masking, citation, view, and projection contracts. Successful results and failures both include identical JSON text and structured content.
+Query, context pack and memory recall reuse the CLI's snapshot selection, masking, citation, view, and projection contracts. Successful results and failures both include identical JSON text and structured content.
 
 ## Read-only Guarantee
 
@@ -60,13 +61,13 @@ Every successful or failing tool call preserves all repository-owned regular-fil
 
 The guarantee includes these behaviors:
 
-- `ragit_status` does not initialize an uninitialized repository or call an embedding provider.
+- `ragit_status` and `ragit_memory_recall` leave a plain repository uninitialized. Status makes no embedding calls.
 - Status inspects a temporary copy-on-write store clone because zvec 0.2.1 can rotate RocksDB metadata even in read-only mode.
-- Query and context pack open an isolated store clone and leave the canonical zvec store unchanged.
+- Query, context pack and memory recall open an isolated store clone and leave the canonical zvec store unchanged.
 - Embedding-cache entries and namespace manifests are read but never created, touched, or updated.
 - The server does not auto-ingest, warm caches, write reports, or fall back to a write path.
 
-The MCP annotations mark all three tools read-only, non-destructive, idempotent, and closed-world. Those annotations describe the same behavior enforced by the runtime and filesystem tests.
+The MCP annotations mark all four tools read-only, non-destructive, idempotent, and closed-world. Those annotations describe the same behavior enforced by the runtime and filesystem tests.
 
 ## Embedding Cache Behavior
 
@@ -79,9 +80,13 @@ Provider behavior on a cache miss depends on whether the configured provider can
 | OpenAI | Fail before any provider request unless every requested embedding is already cached. |
 | Non-loopback Ollama | Fail before any provider request unless every requested embedding is already cached. |
 
-A partially cached remote batch fails as a unit with `MCP_REMOTE_EMBEDDING_CACHE_MISS`. The error does not include the private query text. If remote-provider use is intended, run the equivalent CLI query outside MCP to populate the cache under the normal security policy, then retry the MCP call.
+Query and context pack reject incomplete remote cache results with `MCP_REMOTE_EMBEDDING_CACHE_MISS`. The error does not include the private query text. If remote-provider use is intended, run the equivalent CLI query outside MCP to populate the cache under the normal security policy, then retry the MCP call.
 
 Loopback Ollama and local-placeholder misses remain write-free, so the same uncached input may be recomputed on later calls.
+
+### Automate a session handoff
+
+The sending agent saves work with `memory wrap` and passes the goal and `sessionId` to the receiving agent. The receiver sends both to `ragit_memory_recall` in the same checkout. Recall checks the goal and Git ancestry before recovering a named session. A missing remote query embedding produces an unavailable snapshot warning and preserves the working state. A missing remote artifact embedding falls back to keyword evidence.
 
 ## Recovery
 

@@ -65,7 +65,7 @@ Recall checks the selected working state and all indexed ADRs before ranking. An
 
 ### Hand off to another agent
 
-Send the goal and the `sessionId` returned by `memory wrap` to the receiving agent in the same checkout. The receiver can request it through `--session-id` or the JSON `sessionId` field. The selected ID appears in `latestSessionId`. Recall searches the current HEAD snapshot and includes local evidence linked to the selected session.
+Send the goal and the `sessionId` returned by `memory wrap` to the receiving agent in the same checkout. The receiver can request it through `--session-id`, the JSON `sessionId` field or the MCP tool `ragit_memory_recall`. The selected ID appears in `latestSessionId`. Recall searches the current HEAD snapshot and includes local evidence linked to the selected session.
 
 An explicit request returns `MEMORY_SESSION_NOT_FOUND` for a missing record, `MEMORY_SESSION_INVALID` for a corrupt record or `MEMORY_SESSION_INCOMPATIBLE` for a goal or ancestry mismatch. Session records live in local checkout state.
 

@@ -16,6 +16,7 @@ import {
   invalidInputToolResult,
   isRagitMcpToolName,
   normalizeMcpContextPackInput,
+  normalizeMcpMemoryRecallInput,
   normalizeMcpQueryInput,
   normalizeMcpStatusInput,
   RAGIT_MCP_TOOLS,
@@ -32,12 +33,14 @@ export interface McpReadDependencies {
   status(cwd: string, options?: StatusReadCommandOptions): Promise<McpReadExecutionResult>;
   query(cwd: string, value: unknown, options?: ReadCommandOptions): Promise<McpReadExecutionResult>;
   contextPack(cwd: string, value: unknown, options?: ReadCommandOptions): Promise<McpReadExecutionResult>;
+  memoryRecall(cwd: string, value: unknown, options?: ReadCommandOptions): Promise<McpReadExecutionResult>;
 }
 
 const defaultMcpReadDependencies: McpReadDependencies = {
   status: (cwd, options) => readCommandExecutor.status(cwd, options),
   query: (cwd, value, options) => readCommandExecutor.query(cwd, value, options),
   contextPack: (cwd, value, options) => readCommandExecutor.contextPack(cwd, value, options),
+  memoryRecall: (cwd, value, options) => readCommandExecutor.memoryRecall(cwd, value, options),
 };
 
 export interface CreateRagitMcpServerOptions {
@@ -90,17 +93,21 @@ export const executeRagitMcpTool = async ({
     }
   }
 
-  let normalized: ReturnType<typeof normalizeMcpContextPackInput>;
+  let normalized: ReturnType<typeof normalizeMcpContextPackInput> | ReturnType<typeof normalizeMcpMemoryRecallInput>;
+  const isRecall = tool === "ragit_memory_recall";
   try {
-    normalized = normalizeMcpContextPackInput(raw);
+    normalized = isRecall ? normalizeMcpMemoryRecallInput(raw) : normalizeMcpContextPackInput(raw);
   } catch {
     return invalidInputToolResult(tool, cwd);
   }
   try {
-    const executed = await dependencies.contextPack(cwd, normalized.input, {
+    const options = {
       view: normalized.view,
       executionPolicy: READ_ONLY_RETRIEVAL_POLICY,
-    });
+    };
+    const executed = isRecall
+      ? await dependencies.memoryRecall(cwd, normalized.input, options)
+      : await dependencies.contextPack(cwd, normalized.input, options);
     return successToolResult(tool, cwd, executed.data, executed.warnings);
   } catch (error) {
     return executionFailureToolResult(tool, cwd, error);
