@@ -315,6 +315,16 @@ export const scanLedger = async (file: string, visit: (line: string) => void, ha
   return { digest: digest?.digest("hex") ?? "", complete };
 };
 
+export interface ReviewProof {
+  status: "reviewed" | "retracted" | "archived" | "superseded";
+  recordedAt: string;
+  goalId: string | null;
+  sessionId: string | null;
+  sourceHeadSha: string | null;
+  supersedes: string[];
+}
+export type ReviewIndex = Map<string, ReviewProof>;
+
 interface WrapProof {
   recordedAt: string;
   sourceHeadSha: string | null;
@@ -324,7 +334,7 @@ interface WrapProof {
 }
 
 // Only newline-terminated wrap records can attest to a completed checkpoint.
-export const readWrapEvents = async (cwd: string) => {
+export const readWrapEvents = async (cwd: string, reviews?: ReviewIndex) => {
   const { eventDir } = resolveRagitPaths(cwd);
   const files = await readdir(eventDir, { withFileTypes: true }).catch(error => {
     if (error.code === "ENOENT") return [];
@@ -334,9 +344,25 @@ export const readWrapEvents = async (cwd: string) => {
   for (const file of files) {
     if (!file.isFile() || !file.name.endsWith(".jsonl")) continue;
     await scanLedger(path.join(eventDir, file.name), line => {
-      if (!line.includes("memory.wrap")) return;
+      if (!line.includes("memory.wrap") && !(reviews && line.includes("artifact.review"))) return;
       let event: RagitEventRecord;
       try { event = JSON.parse(line); } catch { return; }
+      if (reviews && event?.eventType === "artifact.review" && event.metadata) {
+        const { status } = event.metadata;
+        if (status !== "reviewed" && status !== "retracted" && status !== "archived" && status !== "superseded") return;
+        const supersedes = event.metadata.supersedes;
+        try {
+          if (event.provenance.operation !== "artifact.review" || event.artifactIds.length !== 1 ||
+            !Array.isArray(supersedes) || !supersedes.every(id => typeof id === "string") ||
+            file.name !== toDayKey(event.recordedAt) + ".jsonl" || createEventId(event) !== event.eventId) return;
+          const [id] = event.artifactIds;
+          if ((reviews.get(id)?.recordedAt ?? "") <= event.recordedAt) {
+            reviews.set(id, { status, recordedAt: event.recordedAt, goalId: event.goalId, sessionId: event.sessionId,
+              sourceHeadSha: event.sourceHeadSha, supersedes });
+          }
+        } catch { /* Invalid records cannot attest a review. */ }
+        return;
+      }
       if (event?.eventType !== "memory.wrap" || typeof event.sessionId !== "string") return;
       const id = event.sessionId;
       // Reserve even an invalid or duplicate ID. It cannot authorize a replay.
