@@ -70,6 +70,10 @@ pnpm ragit memory wrap --input <path|-> \
 
 Each decision can carry a unique `id`, optional `supersedes`, `invalidates` and `dependsOn` ID arrays and `validFrom` and `validUntil` dates.
 
+Supply optional `decisionIds` as unique indexed ADR IDs. For example, `["checkout"]` includes the linked decision and its dependency, replacement and invalidation relationships in review. Omit it or pass an empty array for repository-wide comparison. An unresolved root requires review.
+
+For local evidence listed in `artifactRefs`, the checkpoint retains IDs, digests of masked titles and text, review state and source versions without copying the original text. A repeated wrap keeps the original baseline.
+
 `sessionDigest` is the SHA-256 of the masked session file bytes. New sessions include the IDs, paths and hashes of active indexed ADRs when a source snapshot exists. The final wrap event records the session digest. Missing snapshots make comparison unavailable. This local consistency check cannot authenticate an editor able to rewrite both files.
 
 ## Examples

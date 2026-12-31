@@ -44,7 +44,7 @@ pnpm ragit memory recall [goal] \
 ## Input And Output Contract
 
 - Supply a positional goal or `--input` with a JSON object containing `goal` and optional `sessionId`, `budget`, `maxBytes` and `evidence`. Put all domain options in one input form.
-- JSON output includes `goal`, `summary`, `sessionIntegrity`, `decisionReview`, `evidence`, `serializedBytes`, `budget`, `constraints`, `openLoops`, `relatedDecisions`, `retrievedHits`, `nextActions`, `latestSessionId`, `sourceHeadSha`, `snapshotSha`, `snapshot`, `createdAt`, and `warnings`.
+- JSON output includes `goal`, `summary`, `handoff`, `sessionIntegrity`, `decisionReview`, `evidence`, `serializedBytes`, `budget`, `constraints`, `openLoops`, `relatedDecisions`, `retrievedHits`, `nextActions`, `latestSessionId`, `sourceHeadSha`, `snapshotSha`, `snapshot`, `createdAt`, and `warnings`.
 - `summary` gives the selected progress or `null` without matching work. `relatedDecisions` contains explicit working decisions and retrieved ADR decision sections. For feedback and failures, inspect `artifactKind` and `artifactStatus` in `retrievedHits`.
 - `snapshot` reports the attempted ref, resolved SHA when known, selection mode, status, branch, detached state, and dirty-worktree state.
 - `retrievedHits` can contain both snapshot hits and artifact-origin hits, but the packet still remains selective rather than replaying raw history.
@@ -66,7 +66,10 @@ Retries drop the byte cap. Set a larger `maxBytes` if needed. When the total exc
 
 - `sessionIntegrity` reports `verified` for a file matching its completion event, `legacy` for older unverified records and `none` without a session. On a mismatch, exact recall returns `MEMORY_SESSION_INVALID`. Automatic recall warns and checks the next candidate.
 - `evidence.scope` distinguishes linked session evidence (`session`) from observations for a goal (`goal`). Automatic recall uses goal observations without linked references. Pinning an ID restricts retries to that session. The retry's `evidence` supplies a comparison baseline. Check `evidence.changes` for `head`, `scope` and `candidates`.
-- `decisionReview.status` compares IDs, paths and hashes for all active indexed ADRs at wrap and recall before budgeting. For `changed`, inspect new or modified IDs and `retired` IDs that no longer apply. For `unavailable`, a baseline or snapshot is missing. Review actions in both cases. `unchanged` means matching sets and `none` means no session. Assess semantic conflicts separately.
+- Check `handoff.status`. With `none`, no work was selected. For `retry`, retrieve the missing items with more budget. For `review`, resolve `handoff.reasons` even if more content can be retrieved. A `ready` packet passed local checks. The receiver still checks authority and constraints before acting.
+- `nextActions` remains visible for inspection. Reasons such as `omitted.constraints` and `omitted.openLoops` indicate missing context. `working.expired` and `working.invalidates` indicate loss of a working decision. Review takes precedence over retry.
+- `evidence.links` counts explicit links by state. `verified` matches the baseline and `reviewed` confirms a review transition. Records classified as `changed`, `missing`, `incompatible`, `superseded`, `inactive` or `unverified` are withheld and require review via `link.*` reasons.
+- `decisionReview.status` compares ADR IDs, paths and hashes before budgeting. The `linked` scope follows declared decisions and their relationships. The `repository` scope reviews global changes. The `changed` and `retired` lists show up to eight IDs in total, with relevant IDs first. `total` counts global changes, `relevant` counts changes in scope and `omitted` counts unlisted IDs. `unchanged` indicates no relevant change. `unavailable` indicates a missing comparison baseline.
 - For an indexed ADR, inspect `snapshotSha`, `path`, `hash` and `citation` under `relatedDecisions[].source`. Use `git show <snapshotSha>:<path>` to read the committed document.
 
 ### Resolve active decisions
