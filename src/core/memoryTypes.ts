@@ -127,6 +127,7 @@ export interface OpenLoopRegistry {
 }
 
 export interface RecallPacket {
+  serializedBytes: number;
   decisionReview: {
     status: "unchanged" | "changed" | "unavailable" | "none";
     changed: string[];

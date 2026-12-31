@@ -754,6 +754,7 @@ memory
   .description("목표 기준 복원 패킷 생성")
   .argument("[goal]")
   .option("--input <path|->", "JSON 입력 파일 경로 또는 -", collectRepeatedOption, [])
+  .option("--max-bytes <bytes>", "공백 없는 JSON data의 UTF-8 바이트 상한", collectRepeatedOption, [])
   .option("--session-id <id>", "memory wrap이 반환한 세션 ID", collectRepeatedOption, [])
   .option("--budget <tokens>", "공백 구분 콘텐츠 단위의 복원 예산", collectRepeatedOption, [])
   .option("--format <format>", "text|json|both", "both")
@@ -762,13 +763,16 @@ memory
   .action(async (goal, options) => {
     if (options.input.length > 1) throw new Error("--input 옵션은 한 번만 지정하세요.");
     if (options.budget.length > 1) throw new Error("--budget 옵션은 한 번만 지정하세요.");
+    if (options.maxBytes.length > 1) throw new Error("--max-bytes 옵션은 한 번만 지정하세요.");
     if (options.sessionId.length > 1) throw new Error("--session-id 옵션은 한 번만 지정하세요.");
     const inputPath = options.input[0] as string | undefined;
-    ensureNoMixedInput(inputPath, [goal, options.sessionId[0], options.budget[0]], "memory recall");
+    ensureNoMixedInput(inputPath, [goal, options.sessionId[0], options.budget[0], options.maxBytes[0]], "memory recall");
     const cwd = await resolveCwd(options.cwd);
     const input = inputPath !== undefined
       ? await readJsonInput(cwd, inputPath, "memory recall")
-      : { goal, sessionId: options.sessionId[0], budget: parseOptionalPositiveSafeInteger(options.budget[0], "recall.budget") };
+      : { goal, sessionId: options.sessionId[0],
+          maxBytes: parseOptionalPositiveSafeInteger(options.maxBytes[0], "recall.maxBytes"),
+          budget: parseOptionalPositiveSafeInteger(options.budget[0], "recall.budget") };
     await runMemoryRecallCommand(
       cwd,
       input,

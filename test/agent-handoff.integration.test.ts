@@ -101,18 +101,21 @@ describe("agent handoff", () => {
   it("P1 has equivalent positional and JSON automation inputs and rejects mixed or repeated selectors", async () => {
     const first = await runMemoryWrap(cwd, wrap("First checkpoint"));
     await runMemoryWrap(cwd, wrap("Later checkpoint"));
-    const input = { goal, sessionId: first.sessionId, budget: 100 };
+    const input = { goal, sessionId: first.sessionId, budget: 100, maxBytes: 4096 };
     for (const result of [
-      cli([goal, "--session-id", first.sessionId, "--budget", "100"]),
+      cli([goal, "--session-id", first.sessionId, "--budget", "100", "--max-bytes", "4096"]),
       cli(["--input", "-"], JSON.stringify(input)),
     ]) {
       expect(result.status, result.stderr).toBe(0);
       expect(JSON.parse(result.stdout).data).toMatchObject({
-        latestSessionId: first.sessionId, summary: "First checkpoint", budget: { limit: 100 },
+        latestSessionId: first.sessionId, summary: "First checkpoint", budget: { limit: 100, maxBytes: 4096 },
       });
     }
     for (const args of [
       [goal, "--input", "-"],
+      [goal, "--max-bytes", ""],
+      [goal, "--max-bytes", "4096", "--max-bytes", "4096"],
+      ["--input", "-", "--max-bytes", "4096"],
       ["--input", "-", "--session-id", first.sessionId],
       ["--input", "-", "--input", "-"],
       [goal, "--session-id", first.sessionId, "--session-id", first.sessionId],

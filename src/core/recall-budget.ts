@@ -3,6 +3,20 @@ import type { RecallPacket } from "./memoryTypes.js";
 import type { RetrievalHit } from "./types.js";
 
 export const DEFAULT_RECALL_BUDGET = 1200;
+export const MAX_MCP_BUDGET = 32_000;
+export class RecallSizeError extends Error {}
+
+export const measurePacket = <T extends { serializedBytes: number }>(packet: T): T => {
+  // The byte count includes its own decimal representation.
+  const result = { ...packet, serializedBytes: 0 };
+  const base = Buffer.byteLength(JSON.stringify(result)) - 1;
+  let size = base + 1;
+  while (size !== result.serializedBytes) {
+    result.serializedBytes = size;
+    size = base + String(size).length;
+  }
+  return result;
+};
 
 type Field = "summary" | "constraints" | "openLoops" | "nextActions" | "relatedDecisions" | "retrievedHits";
 export interface RecallBudget {
@@ -10,6 +24,8 @@ export interface RecallBudget {
   used: number;
   required: number;
   omitted: Partial<Record<Field, number>>;
+  maxBytes?: number;
+  cliRetry?: RecallBudget["retry"];
   retry?: import("./commandInputs.js").RecallCommandInput & { budget: number };
 }
 
@@ -26,13 +42,25 @@ const units = (item: unknown): number => {
   return Object.values(item).reduce((sum, entry) => sum + units(entry), 0);
 };
 
-export const budgetRecall = (packet: Omit<RecallPacket, "budget">, limit: number, sessionId?: string): RecallPacket => {
+type Candidates = Omit<RecallPacket, "budget" | "serializedBytes">;
+
+const selectRecall = (packet: Candidates, limit: number, maxBytes: number | undefined, allowance: number) => {
+  let contentBytes = 0;
+  let largest = 0;
   const goalUnits = countContextTokens(packet.goal);
   const budget: RecallBudget = { limit, used: goalUnits, required: goalUnits, omitted: {} };
-  const take = (field: Field, value: unknown) => {
-    const cost = units(value);
+  if (maxBytes !== undefined) budget.maxBytes = maxBytes;
+  const fits = (value: unknown) => {
+    if (value === null || maxBytes === undefined) return true;
+    const bytes = Buffer.byteLength(JSON.stringify(value));
+    if (contentBytes + bytes > allowance) return false;
+    contentBytes += bytes;
+    largest = Math.max(largest, bytes);
+    return true;
+  };
+  const take = (field: Field, value: unknown, cost = units(value)) => {
     budget.required += cost;
-    if (budget.used + cost <= limit) {
+    if (budget.used + cost <= limit && fits(value)) {
       budget.used += cost;
       return true;
     }
@@ -45,14 +73,14 @@ export const budgetRecall = (packet: Omit<RecallPacket, "budget">, limit: number
   const nextActions = packet.nextActions.filter((value) => take("nextActions", value));
   const relatedDecisions = packet.relatedDecisions.filter(value => {
     const { source, ...content } = value;
-    return take("relatedDecisions", content);
+    return take("relatedDecisions", value, units(content));
   });
 
   const hitUnits = (hit: RetrievalHit) => countContextTokens(hit.text) + countContextTokens(hit.sectionTitle);
   const select = (hits: RetrievalHit[]) => {
     budget.required += hits.reduce((sum, hit) => sum + hitUnits(hit), 0);
     if (budget.used >= limit) return [];
-    const selected = selectContextHits(hits, limit - budget.used, hitUnits);
+    const selected = selectContextHits(hits, limit - budget.used, hitUnits, fits);
     budget.used += selected.usedTokens;
     return selected.hits;
   };
@@ -70,12 +98,42 @@ export const budgetRecall = (packet: Omit<RecallPacket, "budget">, limit: number
   const warnings = [...packet.warnings];
   if (Object.keys(budget.omitted).length) {
     const missing = Object.entries(budget.omitted).map(([field, count]) => `${field}=${count}`).join(", ");
-    const selected = sessionId ?? packet.latestSessionId;
+    const selected = packet.latestSessionId;
     const { scope, headSha, fingerprint } = packet.evidence;
-    budget.retry = { goal: packet.goal, ...(selected ? { sessionId: selected } : {}),
+    const retry = { goal: packet.goal, ...(selected ? { sessionId: selected } : {}),
       budget: budget.required, evidence: { scope, headSha, fingerprint } };
+    if (budget.required > MAX_MCP_BUDGET) {
+      budget.cliRetry = retry;
+      if (limit < MAX_MCP_BUDGET && goalUnits <= MAX_MCP_BUDGET) budget.retry = { ...retry, budget: MAX_MCP_BUDGET };
+    } else {
+      budget.retry = retry;
+    }
+    if (budget.cliRetry) warnings.push("MCP 상한은 32000입니다. 전체 조회에는 CLI의 budget.cliRetry를 사용하세요.");
+    if (maxBytes !== undefined) warnings.push("재시도 입력에는 바이트 제한이 없습니다.");
     const selection = selected ? `--session-id ${selected} ` : "";
     warnings.push(`Recall 예산으로 생략한 항목(${missing})을 보려면 같은 목표로 ${selection}--budget ${budget.required} --view full 옵션을 사용하세요.`);
   }
-  return { ...packet, summary, constraints, openLoops, nextActions, relatedDecisions, retrievedHits, budget, warnings };
+  const result = measurePacket({ ...packet, summary, constraints, openLoops, nextActions, relatedDecisions, retrievedHits,
+    budget, warnings, serializedBytes: 0 });
+  return { result, contentBytes, largest };
+};
+
+export const budgetRecall = (packet: Candidates, limit: number, maxBytes: number | undefined,
+  projectedSize: (value: RecallPacket) => number): RecallPacket => {
+  if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)) {
+    throw new RecallSizeError("maxBytes는 양의 안전한 정수여야 합니다.");
+  }
+  let allowance = maxBytes ?? Infinity;
+  // Measure the complete result including warnings, retry metadata and view-specific fields.
+  // Each pass strictly reduces the bytes of selected content, even for a one-byte excess.
+  while (true) {
+    const { result, contentBytes, largest } = selectRecall(packet, limit, maxBytes, allowance);
+    if (maxBytes === undefined) return result;
+    const excess = Math.max(result.serializedBytes, projectedSize(result)) - maxBytes;
+    if (excess <= 0) return result;
+    if (contentBytes === 0) throw new RecallSizeError("maxBytes가 목표와 필수 메타데이터를 담기에 부족합니다.");
+    // New omission metadata can cost more than the remaining allowance.
+    // Try dropping the largest item before discarding smaller actions with it.
+    allowance = Math.max(largest - 1, contentBytes - excess);
+  }
 };
