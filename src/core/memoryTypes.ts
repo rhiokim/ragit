@@ -76,6 +76,7 @@ export interface MemoryEpisodeRef {
 }
 
 export interface SessionWrapInput {
+  decisionIds?: string[];
   goal: string;
   summary: string;
   constraints: string[];
@@ -89,8 +90,14 @@ export interface SessionWrapInput {
   createdAt?: string;
 }
 
-export interface SessionWrapRecord {
+interface CheckpointBaseline {
+  decisionIds?: string[];
+  linkedDecisionIds?: string[];
   decisionRefs?: DecisionRef[] | null;
+  workingDecisionIds?: string[];
+}
+
+export interface SessionWrapRecord extends CheckpointBaseline {
   sessionId: string;
   goal: string;
   summary: string;
@@ -105,8 +112,7 @@ export interface SessionWrapRecord {
   createdAt: string;
 }
 
-export interface WorkingMemoryState {
-  decisionRefs?: DecisionRef[] | null;
+export interface WorkingMemoryState extends CheckpointBaseline {
   goal: string;
   summary: string;
   constraints: string[];
@@ -127,9 +133,14 @@ export interface OpenLoopRegistry {
 }
 
 export interface RecallPacket {
+  handoff: { status: "none" | "ready" | "retry" | "review"; reasons: string[] };
   serializedBytes: number;
   decisionReview: {
     status: "unchanged" | "changed" | "unavailable" | "none";
+    scope?: "linked" | "repository";
+    total?: number;
+    relevant?: number;
+    omitted?: number;
     changed: string[];
     retired: string[];
   };

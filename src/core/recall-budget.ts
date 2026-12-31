@@ -44,7 +44,7 @@ const units = (item: unknown): number => {
 
 type Candidates = Omit<RecallPacket, "budget" | "serializedBytes">;
 
-const selectRecall = (packet: Candidates, limit: number, maxBytes: number | undefined, allowance: number) => {
+const selectRecall = (packet: Candidates, limit: number, maxBytes: number | undefined, allowance: number, linked?: Set<string>) => {
   let contentBytes = 0;
   let largest = 0;
   const goalUnits = countContextTokens(packet.goal);
@@ -71,9 +71,16 @@ const selectRecall = (packet: Candidates, limit: number, maxBytes: number | unde
   const constraints = packet.constraints.filter((value) => take("constraints", value));
   const openLoops = packet.openLoops.filter((value) => take("openLoops", value));
   const nextActions = packet.nextActions.filter((value) => take("nextActions", value));
-  const relatedDecisions = packet.relatedDecisions.filter(value => {
+  let requiredDecisionMissing = false;
+  const required = (item: RecallPacket["relatedDecisions"][number]) =>
+    !linked || !item.source || linked.has(item.id);
+  const ordered = linked ? [...packet.relatedDecisions].sort((a, b) => Number(required(b)) - Number(required(a)))
+    : packet.relatedDecisions;
+  const relatedDecisions = ordered.filter(value => {
     const { source, ...content } = value;
-    return take("relatedDecisions", value, units(content));
+    const kept = take("relatedDecisions", value, units(content));
+    if (!kept && required(value)) requiredDecisionMissing = true;
+    return kept;
   });
 
   const hitUnits = (hit: RetrievalHit) => countContextTokens(hit.text) + countContextTokens(hit.sectionTitle);
@@ -109,17 +116,25 @@ const selectRecall = (packet: Candidates, limit: number, maxBytes: number | unde
       budget.retry = retry;
     }
     if (budget.cliRetry) warnings.push("MCP 상한은 32000입니다. 전체 조회에는 CLI의 budget.cliRetry를 사용하세요.");
-    if (maxBytes !== undefined) warnings.push("재시도 입력에는 바이트 제한이 없습니다.");
+    if (maxBytes !== undefined) warnings.push("재시도 시 바이트 제한 해제.");
     const selection = selected ? `--session-id ${selected} ` : "";
-    warnings.push(`Recall 예산으로 생략한 항목(${missing})을 보려면 같은 목표로 ${selection}--budget ${budget.required} --view full 옵션을 사용하세요.`);
+    warnings.push(`예산 생략(${missing}). 재시도 ${selection}--budget ${budget.required} --view full`);
   }
-  const result = measurePacket({ ...packet, summary, constraints, openLoops, nextActions, relatedDecisions, retrievedHits,
+  const omissions = Object.keys(budget.omitted)
+    .filter(field => field !== "retrievedHits" && (field !== "relatedDecisions" || requiredDecisionMissing))
+    .map(field => "omitted." + field);
+  const handoff: RecallPacket["handoff"] = {
+    status: packet.handoff.status === "ready" && omissions.length ? "retry" : packet.handoff.status,
+    reasons: [...packet.handoff.reasons, ...omissions],
+  };
+  const result = measurePacket({ ...packet, handoff, summary, constraints, openLoops, nextActions, relatedDecisions, retrievedHits,
     budget, warnings, serializedBytes: 0 });
   return { result, contentBytes, largest };
 };
 
 export const budgetRecall = (packet: Candidates, limit: number, maxBytes: number | undefined,
-  projectedSize: (value: RecallPacket) => number): RecallPacket => {
+  projectedSize: (value: RecallPacket) => number, linkedDecisionIds?: string[]): RecallPacket => {
+  const linked = linkedDecisionIds ? new Set(linkedDecisionIds) : undefined;
   if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)) {
     throw new RecallSizeError("maxBytes는 양의 안전한 정수여야 합니다.");
   }
@@ -127,7 +142,7 @@ export const budgetRecall = (packet: Candidates, limit: number, maxBytes: number
   // Measure the complete result including warnings, retry metadata and view-specific fields.
   // Each pass strictly reduces the bytes of selected content, even for a one-byte excess.
   while (true) {
-    const { result, contentBytes, largest } = selectRecall(packet, limit, maxBytes, allowance);
+    const { result, contentBytes, largest } = selectRecall(packet, limit, maxBytes, allowance, linked);
     if (maxBytes === undefined) return result;
     const excess = Math.max(result.serializedBytes, projectedSize(result)) - maxBytes;
     if (excess <= 0) return result;

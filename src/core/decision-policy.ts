@@ -178,6 +178,7 @@ export const resolveDecisions = (
   for (const reason of blocked.values()) reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
   return {
     excluded,
+    blocked,
     indexed,
     working: working.filter((item) => nodes.get(item.id)?.working === item && active.has(item.id)),
     warnings: [...reasons].map(([reason, count]) => "적용할 수 없는 결정을 제외했습니다 (" + reason + "=" + count + ")."),
