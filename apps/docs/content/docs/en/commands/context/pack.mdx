@@ -97,7 +97,7 @@ pnpm ragit context pack --input context-pack.json --view minimal --format json
 - Invalid references exit `2`; a missing exact snapshot or unavailable store exits `3`; corrupt or unsupported manifests exit `4`. Typed failures use the stable CLI failure envelope.
 - This command never includes working-memory state.
 - `--scope durable` stays snapshot-bound.
-- `--scope session|harness|evidence|all` can merge explicit artifact/evidence overlays only after exact snapshot selection succeeds, and the resulting packet is still sanitized before output.
+- With `--scope session|harness|evidence|all`, only records included in the selected snapshot are eligible. Output is sanitized before display.
 
 ## Related Commands
 

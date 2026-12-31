@@ -6,7 +6,9 @@ command_path: memory recall
 
 ## What It Does
 
-`memory recall` reconstructs the packet you need to continue active work. It starts from current working memory and, when the exact HEAD snapshot is available, supplements it with the same strict retrieval used by `query` and `context pack` plus recall-only artifact overlays relevant to the goal.
+`memory recall` selects one working state for the requested goal. If the current state is incompatible, it warns and checks saved sessions from newest to oldest. The source commit must be HEAD or an ancestor. Unbound work is eligible before the first commit.
+
+Recall includes local artifacts from the same goal and commit history. It adds document hits when the exact HEAD snapshot is available.
 
 ## When To Use / When Not To Use
 
@@ -64,7 +66,7 @@ pnpm ragit memory recall "resume auth flow" --view minimal --format json
 - `memory recall` depends on working-memory state quality. If wraps are poor, recall quality drops too.
 - This command does not replay the entire session history. It intentionally produces a selective packet.
 - When exact snapshot retrieval is unavailable because the manifest/store is missing, invalid, incompatible, or repeatedly moving, recall returns `snapshotSha: null`, `snapshot.status: unavailable`, and a warning containing the operational error code.
-- Degraded recall uses only working memory and reviewed artifact-derived content. It ranks without embeddings or a canonical-store call, and its hits must not be interpreted as snapshot-backed durable knowledge.
+- Degraded recall uses compatible working memory, reviewed artifacts and recent feedback, failures and open loops for the same goal and commit history. Treat keyword-only matches as local context without snapshot backing.
 - `query` and `context pack` do not degrade this way; they remain strict.
 
 ## Related Commands

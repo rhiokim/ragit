@@ -3,11 +3,7 @@ import { ContextPackSelectionSummary, selectContextHits } from "./context-select
 import { formatQueryResultText, projectRetrievalHits } from "./output.js";
 import { RedactionSummary, RetrievalHit } from "./types.js";
 import { mergeRedactionSummaries, sanitizeKnowledgeText } from "./security.js";
-import {
-  runUnifiedRetrieval,
-  type RetrievalExecutionPolicy,
-  type UnifiedArtifactRetrievalOptions,
-} from "./retrieval.js";
+import { runUnifiedRetrieval, type RetrievalExecutionPolicy } from "./retrieval.js";
 import type { SnapshotMetadata } from "./snapshot.js";
 
 export interface ContextPackOptions {
@@ -30,16 +26,6 @@ export interface ContextPackResult {
   redactionSummary: RedactionSummary;
 }
 
-const resolveArtifactOptionsForScope = (
-  scope?: ContextPackOptions["scope"],
-): UnifiedArtifactRetrievalOptions | undefined => {
-  if (!scope || scope === "durable") return undefined;
-  return {
-    mode: "explicit-scope",
-    scope: scope === "all" ? "all" : scope,
-  };
-};
-
 export const packContext = async (
   cwd: string,
   goal: string,
@@ -52,7 +38,6 @@ export const packContext = async (
     topK: 30,
     scope: options.scope,
     includeSnapshot: true,
-    artifactOptions: resolveArtifactOptionsForScope(options.scope),
     executionPolicy: options.executionPolicy,
   });
   if (!result.snapshotSha) {

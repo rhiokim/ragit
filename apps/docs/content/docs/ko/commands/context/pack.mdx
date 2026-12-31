@@ -97,7 +97,7 @@ pnpm ragit context pack --input context-pack.json --view minimal --format json
 - Invalid ref는 exit `2`, exact snapshot 누락 또는 store unavailable은 exit `3`, corrupt 또는 unsupported manifest는 exit `4`를 사용합니다. Typed failure는 stable CLI failure envelope를 반환합니다.
 - 이 명령은 working memory를 포함하지 않습니다.
 - `--scope durable`에서는 snapshot-bound 상태를 유지합니다.
-- `--scope session|harness|evidence|all`에서는 exact snapshot selection이 성공한 뒤에만 explicit artifact/evidence overlay를 함께 사용할 수 있으며, 결과 패킷은 출력 전에 sanitize 됩니다.
+- `--scope session|harness|evidence|all`에서도 선택한 스냅샷에 포함된 자료만 사용합니다. 출력 전에 민감한 정보를 마스킹합니다.
 
 ## 관련 명령
 

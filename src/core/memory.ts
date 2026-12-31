@@ -28,7 +28,7 @@ import { runUnifiedRetrieval } from "./retrieval.js";
 import { projectRetrievalHits } from "./output.js";
 import { RagitConfig, RetrievalHit } from "./types.js";
 import { RAGIT_VERSION } from "./version.js";
-import { getHeadSha } from "./git.js";
+import { commitCompatibility, getHeadSha } from "./git.js";
 import {
   assertKnowledgeWriteSecurity,
   appendAdmissionRecord,
@@ -515,6 +515,40 @@ export const loadOpenLoopRegistry = async (cwd: string): Promise<OpenLoopRegistr
   return readJsonIfExists<OpenLoopRegistry>(paths.openLoopsPath);
 };
 
+const sessionFilesNewestFirst = async (directory: string): Promise<string[]> => {
+  const files = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  return files.filter((name) => name.endsWith(".json"))
+    .sort((left, right) => right.localeCompare(left));
+};
+
+const selectWorkingState = async (
+  cwd: string,
+  paths: ResolvedMemoryPaths,
+  goal: string,
+  head: string | null,
+  warnings: string[],
+): Promise<WorkingMemoryState | null> => {
+  const compatible = commitCompatibility(cwd, head);
+  const matches = async (state: WorkingMemoryState | SessionWrapRecord) =>
+    normalizeWhitespace(state.goal) === normalizeWhitespace(goal) && compatible(state.sourceHeadSha);
+  const current = await readJsonIfExists<WorkingMemoryState>(paths.currentPath);
+  if (current && await matches(current)) return current;
+  if (current) {
+    warnings.push("요청한 목표 또는 현재 커밋 계보와 일치하지 않는 working memory를 제외했습니다.");
+  }
+
+  // A different task can own current.json. Restore one complete wrap, so
+  // cleared constraints and closed loops cannot reappear from another wrap.
+  for (const name of await sessionFilesNewestFirst(paths.sessionDir)) {
+    const record = await readJsonIfExists<SessionWrapRecord>(path.join(paths.sessionDir, name));
+    if (record && await matches(record)) return toWorkingState(record);
+  }
+  return null;
+};
+
 export const loadLatestSessionWrap = async (cwd: string): Promise<SessionWrapRecord | null> => {
   await ensureRagitStructure(cwd);
   const config = await loadConfig(cwd);
@@ -650,17 +684,14 @@ export const runMemoryWrap = async (cwd: string, payload: SessionWrapInput, dryR
 };
 
 export const recallMemory = async (cwd: string, goal: string): Promise<{ packet: RecallPacket; markdown: string; json: string }> => {
+  const sanitizedGoal = sanitizeKnowledgeText(goal, "memory.recall", "goal");
   await ensureRagitStructure(cwd);
   const config = await loadConfig(cwd);
   const paths = resolveMemoryPaths(cwd, config);
   await ensureMemoryLayout(paths, { includeCorpus: false });
 
-  const sanitizedGoal = sanitizeKnowledgeText(goal, "memory.recall", "goal");
-  const working = await readJsonIfExists<WorkingMemoryState>(paths.currentPath);
-  const latestSession = await loadLatestSessionWrap(cwd);
-  const searchGoal = working?.goal && working.goal !== sanitizedGoal.text ? `${sanitizedGoal.text}\n${working.goal}` : sanitizedGoal.text;
   const search = await runUnifiedRetrieval(cwd, {
-    query: searchGoal,
+    query: sanitizedGoal.text,
     topK: config.memory.recall_top_k,
     includeSnapshot: true,
     scope: "durable",
@@ -670,6 +701,8 @@ export const recallMemory = async (cwd: string, goal: string): Promise<{ packet:
     },
   });
   const retrievedHits = search.hits;
+  const warnings = [...search.warnings];
+  const working = await selectWorkingState(cwd, paths, sanitizedGoal.text, search.snapshot.resolvedSha, warnings);
   const canonicalRoot = (config.docs_authority.canonical_root || "docs").replaceAll("\\", "/").replace(/\/+$/, "");
   const canonicalDecisionPrefix = `${canonicalRoot}/adr/`;
   const legacyDecisionPrefix = `${config.memory.corpus_dir.replace(/\\/g, "/")}/decisions/`;
@@ -684,24 +717,21 @@ export const recallMemory = async (cwd: string, goal: string): Promise<{ packet:
       summary: compactText(hit.text),
     }));
 
-  const openLoops = working?.openLoops ?? activeOpenLoops(latestSession?.openLoops ?? []);
-  const relatedDecisions = uniqueBy(
-    [...(working?.decisions ?? []), ...(latestSession?.decisions ?? []), ...decisionHits, ...recallArtifactDecisions],
-    (item) => item.id,
-  );
+  const openLoops = working?.openLoops ?? [];
+  const relatedDecisions = uniqueBy([...(working?.decisions ?? []), ...decisionHits, ...recallArtifactDecisions], (item) => item.id);
   const packet: RecallPacket = {
     goal: sanitizedGoal.text,
-    constraints: uniqueBy([...(working?.constraints ?? []), ...(latestSession?.constraints ?? [])], (item) => item),
+    constraints: uniqueBy(working?.constraints ?? [], (item) => item),
     openLoops,
     relatedDecisions,
     retrievedHits,
-    nextActions: uniqueBy([...(working?.nextActions ?? []), ...(latestSession?.nextActions ?? [])], (item) => item),
-    latestSessionId: working?.latestSessionId ?? latestSession?.sessionId ?? null,
-    sourceHeadSha: working?.sourceHeadSha ?? latestSession?.sourceHeadSha ?? null,
+    nextActions: uniqueBy(working?.nextActions ?? [], (item) => item),
+    latestSessionId: working?.latestSessionId ?? null,
+    sourceHeadSha: working?.sourceHeadSha ?? null,
     snapshotSha: search.snapshotSha,
     snapshot: search.snapshot,
     createdAt: new Date().toISOString(),
-    warnings: search.warnings,
+    warnings,
   };
   const sanitizedPacket = sanitizeStructuredValue(packet, "memory.recall");
   const finalPacket = {

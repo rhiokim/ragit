@@ -2,12 +2,7 @@ import { constants } from "node:fs";
 import { cp, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import {
-  listArtifactRecords,
-  loadArtifactRecord,
-  loadRecallArtifacts,
-  pathForArtifact,
-} from "./artifacts.js";
+import { loadRecallArtifacts, pathForArtifact } from "./artifacts.js";
 import { loadConfig } from "./config.js";
 import { isRagitOperationalError, RagitOperationalError, type RagitErrorCode } from "./errors.js";
 import {
@@ -27,7 +22,7 @@ import {
 import {
   ArtifactAuthority,
   ArtifactRecord,
-  ArtifactStatus,
+  ArtifactManifestEntry,
   ChunkRecord,
   RedactionSummary,
   RetrievalHit,
@@ -41,11 +36,11 @@ import {
   embedTexts,
   resolveEmbeddingProfile,
   toEmbeddingContract,
-  zvecCosineDistanceToSimilarity,
   type EmbeddingCacheMode,
   type EmbeddingExecutionOptions,
   type EmbeddingProviderOnCacheMiss,
 } from "./embedding.js";
+import { commitCompatibility } from "./git.js";
 import { toRepoPath } from "./identity.js";
 import { resolveRagitPaths } from "./project.js";
 import {
@@ -102,8 +97,7 @@ export interface QueryResult {
 }
 
 export interface UnifiedArtifactRetrievalOptions {
-  mode: "explicit-scope" | "recall";
-  scope?: "session" | "harness" | "evidence" | "all";
+  mode: "recall";
   goal?: string;
 }
 
@@ -195,29 +189,18 @@ const DEGRADABLE_RECALL_CODES = new Set<RagitErrorCode>([
   "REPOSITORY_STATE_CHANGED",
 ]);
 
-const resolveArtifactOptionsForScope = (
-  scope?: RetrievalScope,
-): UnifiedArtifactRetrievalOptions | undefined => {
-  if (!scope || scope === "durable") return undefined;
-  return {
-    mode: "explicit-scope",
-    scope: scope === "all" ? "all" : scope,
-  };
-};
-
 type ArtifactCandidate = {
   artifact: ArtifactRecord;
   text: string;
   sectionTitle: string;
   path: string;
   scopeValue: "session" | "harness" | "evidence";
-  evidenceId: string | null;
 };
 
 const escapeFilterLiteral = (value: string): string => value.replaceAll("'", "''");
 
-const buildSnapshotPathFilter = (paths: string[]): string =>
-  `path IN (${paths.map((entry) => `'${escapeFilterLiteral(entry)}'`).join(",")})`;
+const buildSnapshotChunkFilter = (ids: string[]): string =>
+  `id IN (${ids.map((entry) => `'${escapeFilterLiteral(entry)}'`).join(",")})`;
 
 const hydrateChunk = (raw: { id: string; fields: Record<string, unknown> }): ChunkRecord => ({
   id: raw.id,
@@ -231,38 +214,25 @@ const hydrateChunk = (raw: { id: string; fields: Record<string, unknown> }): Chu
   text: String(raw.fields.text),
   tokenCount: Number(raw.fields.tokenCount),
   embedding: [],
+  authority: (raw.fields.authority || null) as ChunkRecord["authority"],
+  confidence: typeof raw.fields.confidence === "number" && raw.fields.confidence >= 0 ? raw.fields.confidence : null,
 });
 
-const SNAPSHOT_QUERY_OUTPUT_FIELDS = [
-  "documentId",
-  "documentVersionId",
-  "sectionId",
-  "sectionTitle",
-  "path",
-  "docType",
-  "commitSha",
-  "text",
-  "tokenCount",
-] as const;
-
-const buildSnapshotHit = async (
-  cwd: string,
-  raw: { id: string; score: number; fields: Record<string, unknown> },
+const buildSnapshotHit = (
+  chunk: Omit<ChunkRecord, "embedding">,
+  similarity: number | null,
   query: string,
   alpha: number,
-  scopeById: Map<string, RetrievalScope>,
-  artifactEntryByChunkId: Map<string, NonNullable<SnapshotManifest["artifactEntries"]>[number]>,
-): Promise<RetrievalHit> => {
-  const chunk = hydrateChunk(raw);
-  const scoreVector = zvecCosineDistanceToSimilarity(raw.score);
+  hitScope: RetrievalScope,
+  artifactEntry: ArtifactManifestEntry | undefined,
+  indexedAt: string,
+): RetrievalHit => {
+  const scoreVector = similarity ?? 0;
   const scoreKeyword = keywordScore(query, chunk.text);
-  const hitScope = scopeById.get(chunk.id) ?? "durable";
-  const artifactEntry = artifactEntryByChunkId.get(chunk.id);
-  const artifact = artifactEntry ? await loadArtifactRecord(cwd, artifactEntry.artifactId) : null;
-  const authority = authorityWeightForScope(hitScope, artifact?.authority);
-  const recency = recencyWeight(artifact?.updatedAt);
+  const authority = authorityWeightForScope(hitScope, chunk.authority);
+  const recency = recencyWeight(artifactEntry?.updatedAt, Date.parse(indexedAt));
   const scoreBreakdown = buildRetrievalScoreBreakdown({
-    mode: "hybrid",
+    mode: similarity === null ? "keyword" : "hybrid",
     scoreVector,
     scoreKeyword,
     alpha,
@@ -292,8 +262,8 @@ const buildSnapshotHit = async (
     originType: artifactEntry ? "artifact" : "document",
     artifactId: artifactEntry?.artifactId ?? null,
     artifactKind: artifactEntry?.kind ?? null,
-    authority: artifact?.authority ?? (hitScope === "durable" ? "promoted_durable" : null),
-    confidence: artifact?.confidence ?? null,
+    authority: chunk.authority ?? (hitScope === "durable" ? "promoted_durable" : null),
+    confidence: chunk.confidence ?? null,
   };
 };
 
@@ -348,66 +318,20 @@ const authorityWeightForArtifact = (
   return authorityWeightForScope(scopeValue, artifact.authority);
 };
 
-const recencyWeight = (updatedAt?: string | null): number => {
+const recencyWeight = (updatedAt?: string | null, asOf = Date.now()): number => {
   if (!updatedAt) return 1;
-  const ageDays = Math.max(0, (Date.now() - new Date(updatedAt).getTime()) / (1000 * 60 * 60 * 24));
+  const ageDays = Math.max(0, (asOf - new Date(updatedAt).getTime()) / (1000 * 60 * 60 * 24));
   return Math.max(0.2, 1 - Math.min(ageDays / 30, 0.8));
 };
 
-const explicitArtifactStatuses = (scope: "session" | "harness" | "evidence" | "all"): ArtifactStatus[] =>
-  scope === "evidence" ? ["captured", "reviewed"] : ["reviewed", "promoted"];
-
-const scopeMatchesArtifact = (artifact: ArtifactRecord, scope: "session" | "harness" | "evidence" | "all"): boolean => {
-  if (scope === "all") return true;
-  if (scope === "evidence") return artifact.evidenceRefs.length > 0;
-  return artifact.artifactScope === scope;
-};
-
-const buildExplicitArtifactCandidates = async (
-  cwd: string,
-  scope: "session" | "harness" | "evidence" | "all",
-): Promise<ArtifactCandidate[]> => {
-  const artifacts = await listArtifactRecords(cwd, {
-    statuses: explicitArtifactStatuses(scope),
-  });
-  const candidates: ArtifactCandidate[] = [];
-  for (const artifact of artifacts) {
-    if (!scopeMatchesArtifact(artifact, scope)) continue;
-    if (artifact.status === "superseded" || artifact.status === "retracted" || artifact.status === "archived") continue;
-    if (scope === "evidence") {
-      for (const evidence of artifact.evidenceRefs) {
-        candidates.push({
-          artifact,
-          text: evidence.excerpt,
-          sectionTitle: "Evidence",
-          path: `${pathForArtifact(cwd, artifact)}#${evidence.evidenceId}`,
-          scopeValue: "evidence",
-          evidenceId: evidence.evidenceId,
-        });
-      }
-      continue;
-    }
-    candidates.push({
-      artifact,
-      text: artifact.text,
-      sectionTitle: artifact.title,
-      path: pathForArtifact(cwd, artifact),
-      scopeValue: artifact.searchPolicy === "evidence" ? "evidence" : artifact.artifactScope,
-      evidenceId: null,
-    });
-  }
-  return candidates;
-};
-
-const buildRecallArtifactCandidates = async (cwd: string, goal: string): Promise<ArtifactCandidate[]> => {
-  const artifacts = await loadRecallArtifacts(cwd, goal);
+const buildRecallArtifactCandidates = async (cwd: string, goal: string, head: string | null): Promise<ArtifactCandidate[]> => {
+  const artifacts = await loadRecallArtifacts(cwd, goal, head);
   return artifacts.map((artifact) => ({
     artifact,
     text: artifact.text,
     sectionTitle: artifact.title,
     path: pathForArtifact(cwd, artifact),
     scopeValue: artifact.searchPolicy === "evidence" ? "evidence" : artifact.artifactScope,
-    evidenceId: null,
   }));
 };
 
@@ -447,10 +371,8 @@ const buildArtifactHits = async (
       recency: recencyWeight(candidate.artifact.updatedAt),
     });
     const citation = buildRetrievalCitation({
-      sourceType: candidate.evidenceId ? "evidence" : "artifact",
-      sourceId: candidate.evidenceId
-        ? `${candidate.artifact.artifactId}:${candidate.evidenceId}`
-        : candidate.artifact.artifactId,
+      sourceType: "artifact",
+      sourceId: candidate.artifact.artifactId,
       sourceVersion: candidate.artifact.provenance.contentHash,
       sourceSha: sourceShaForArtifact(candidate.artifact),
     });
@@ -477,6 +399,45 @@ const buildArtifactHits = async (
   });
 };
 
+const rankSnapshotBatch = (
+  store: CanonicalStore,
+  batch: string[],
+  references: ReadonlyMap<string, SnapshotManifest["chunks"][number]>,
+  queryEmbedding: number[],
+  limit: number,
+) => {
+  const ids = new Set(batch);
+  const matches = (row: { id: string; fields: Record<string, unknown> }) =>
+    ids.has(row.id) && references.get(row.id)?.documentVersionId === row.fields.documentVersionId;
+
+  let fetchIds = batch;
+  if (batch.length > limit) {
+    // Some zvec segments can return rows outside a filter. Reject incomplete
+    // shortlists and resolve ties at the cutoff by scoring the bounded batch.
+    const rows = store.chunks.querySync({
+      fieldName: "embedding",
+      vector: queryEmbedding,
+      topk: limit + 1,
+      filter: buildSnapshotChunkFilter(batch),
+      outputFields: ["documentVersionId"],
+    });
+    if (rows.length > limit && rows.every(matches) && rows[limit - 1].score !== rows[limit].score) {
+      const selected = new Set(rows.slice(0, limit).map((row) => row.id));
+      if (selected.size === limit) fetchIds = [...selected];
+    }
+  }
+
+  // Rank stored vectors consistently on both the normal and fallback paths.
+  return Object.values(store.chunks.fetchSync(fetchIds))
+    .filter(matches)
+    .map((row) => ({
+      chunk: hydrateChunk(row),
+      similarity: cosineSimilarity(queryEmbedding, Array.from(row.vectors.embedding as ArrayLike<number>)),
+    }))
+    .sort((a, b) => b.similarity - a.similarity || a.chunk.id.localeCompare(b.chunk.id))
+    .slice(0, limit);
+};
+
 const buildSnapshotHits = async (
   cwd: string,
   store: CanonicalStore,
@@ -488,37 +449,41 @@ const buildSnapshotHits = async (
   scope: RetrievalScope,
 ): Promise<RetrievalHit[]> => {
   const { ids: manifestChunkIds, scopeById } = resolveChunkIdsForScope(snapshot, scope);
-  const artifactEntryByChunkId = new Map(
-    (snapshot.artifactEntries ?? []).flatMap((entry) => entry.chunkIds.map((chunkId) => [chunkId, entry] as const)),
-  );
-  const scopedVersionIds = new Set(
-    snapshot.chunks
-      .filter((chunk) => manifestChunkIds.includes(chunk.id))
-      .map((chunk) => chunk.documentVersionId),
-  );
-  const scopedPaths = Array.from(
-    new Set(snapshot.docs.filter((document) => scopedVersionIds.has(document.versionId)).map((document) => document.path)),
-  );
-  if (manifestChunkIds.length === 0 || scopedPaths.length === 0) return [];
+  const compatible = commitCompatibility(cwd, snapshot.commitSha);
+  const candidates = new Map<string, RetrievalHit>();
+  const artifactEntryByChunkId = new Map<string, ArtifactManifestEntry>();
+  if (scope !== "durable") {
+    for (const entry of snapshot.artifactEntries ?? []) {
+      if (entry.bindingStatus !== "bound" || (entry.sourceHeadSha && !(await compatible(entry.sourceHeadSha)))) continue;
+      for (const id of entry.chunkIds) artifactEntryByChunkId.set(id, entry);
+      for (const chunk of entry.keywordChunks ?? []) {
+        const target = chunk.sectionId === "artifact" ? entry.artifactScope : "evidence";
+        if ((scope !== "all" && target !== scope) || !(await compatible(chunk.commitSha))) continue;
+        candidates.set(chunk.id, buildSnapshotHit(chunk, null, query, alpha, target, entry, snapshot.createdAt));
+      }
+    }
+  }
+  // Filter before top-K. Other versions of a path (or other scopes in one
+  // version) must never take a slot from a chunk in this snapshot.
+  const references = new Map(snapshot.chunks.map((chunk) => [chunk.id, chunk]));
+  const documentVersions = new Set(snapshot.docs.map((doc) => doc.versionId));
+  const scopedIds = manifestChunkIds.filter((id) => {
+    const reference = references.get(id);
+    if (!reference) return false;
+    return scopeById.get(id) === "durable"
+      ? documentVersions.has(reference.documentVersionId)
+      : artifactEntryByChunkId.has(id);
+  });
 
   const batchSize = 200;
-  const candidateLimit = Math.min(manifestChunkIds.length, Math.max(topK * 20, 100));
-  const candidates = new Map<string, RetrievalHit>();
+  const candidateLimit = Math.max(topK * 20, 100);
 
-  for (let cursor = 0; cursor < scopedPaths.length; cursor += batchSize) {
-    const slice = scopedPaths.slice(cursor, cursor + batchSize);
-    const filter = buildSnapshotPathFilter(slice);
-    const result = store.chunks.querySync({
-      fieldName: "embedding",
-      vector: queryEmbedding,
-      topk: candidateLimit,
-      filter,
-      outputFields: SNAPSHOT_QUERY_OUTPUT_FIELDS as unknown as string[],
-    });
-    for (const raw of result) {
-      const chunk = hydrateChunk(raw);
-      if (!scopedVersionIds.has(chunk.documentVersionId)) continue;
-      const hit = await buildSnapshotHit(cwd, raw, query, alpha, scopeById, artifactEntryByChunkId);
+  for (let cursor = 0; cursor < scopedIds.length; cursor += batchSize) {
+    const batch = scopedIds.slice(cursor, cursor + batchSize);
+    for (const { chunk, similarity } of rankSnapshotBatch(store, batch, references, queryEmbedding, candidateLimit)) {
+      const entry = artifactEntryByChunkId.get(chunk.id);
+      if (entry && !(await compatible(chunk.commitSha))) continue;
+      const hit = buildSnapshotHit(chunk, similarity, query, alpha, scopeById.get(chunk.id)!, entry, snapshot.createdAt);
       const existing = candidates.get(hit.chunkId);
       if (existing && existing.scoreFinal >= hit.scoreFinal) continue;
       candidates.set(hit.chunkId, hit);
@@ -655,7 +620,6 @@ export const runUnifiedRetrieval = async (cwd: string, request: UnifiedRetrieval
       };
     }
     const hits: RetrievalHit[] = [];
-
     if (selection !== null && store !== null && semanticContext !== null) {
       hits.push(
         ...(await buildSnapshotHits(
@@ -671,24 +635,18 @@ export const runUnifiedRetrieval = async (cwd: string, request: UnifiedRetrieval
       );
     }
 
-    if (request.artifactOptions) {
-      const candidates =
-        request.artifactOptions.mode === "recall"
-          ? await buildRecallArtifactCandidates(
-              retrievalRoot,
-              request.artifactOptions.goal ?? sanitizedQuery.text,
-            )
-          : await buildExplicitArtifactCandidates(
-              retrievalRoot,
-              request.artifactOptions.scope ?? "all",
-            );
-      const allowsArtifactEmbedding =
-        semanticContext !== null &&
-        canUseRemoteEmbedding(
-          config,
-          semanticContext.embeddingProfile,
-          request.artifactOptions.scope === "evidence" ? "evidence" : "artifact",
-        );
+    if (hits.some((hit) => hit.scoreBreakdown?.mode === "keyword")) {
+      warnings.push("스냅샷의 artifact/evidence 임베딩 정책에 따라 키워드로만 검색한 기록이 있습니다.");
+    }
+
+    if (request.artifactOptions?.mode === "recall") {
+      const candidates = await buildRecallArtifactCandidates(
+        retrievalRoot,
+        request.artifactOptions.goal ?? sanitizedQuery.text,
+        snapshot.resolvedSha,
+      );
+      const allowsArtifactEmbedding = semanticContext !== null &&
+        canUseRemoteEmbedding(config, semanticContext.embeddingProfile, "artifact");
       if (semanticContext !== null && !allowsArtifactEmbedding && candidates.length > 0) {
         warnings.push("security policy 때문에 artifact/evidence semantic embedding을 건너뛰고 keyword fallback으로 검색했습니다.");
       }
@@ -731,7 +689,6 @@ export const searchKnowledge = async (cwd: string, query: string, options: Query
     at: options.at,
     scope: options.scope,
     includeSnapshot: true,
-    artifactOptions: resolveArtifactOptionsForScope(options.scope),
     executionPolicy: options.executionPolicy,
   });
   if (!result.snapshotSha) {

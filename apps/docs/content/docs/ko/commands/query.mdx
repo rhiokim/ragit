@@ -8,6 +8,8 @@ command_path: query
 
 `query`는 인덱싱된 저장소 지식을 검색하고 질문에 맞는 hit를 반환합니다. 질문을 embedding하기 전에 정확히 요청한 커밋의 validated manifest와 canonical store를 요구하므로 다른 snapshot 결과를 조용히 대신 반환하지 않습니다.
 
+`query`와 `context pack`은 선택한 스냅샷에 포함된 자료만 사용합니다. 세션, 하네스, 증거도 검색하려면 해당 커밋에서 `ragit ingest --all --scope all`을 실행하세요. 이후의 검토 결과는 다시 인덱싱할 때 반영됩니다. 현재 로컬 작업을 이어가려면 `memory recall`을 사용하세요.
+
 ## 언제 쓰는가 / 언제 쓰지 않는가
 
 ### 언제 쓰는가
@@ -104,7 +106,7 @@ pnpm ragit query --input query.json --view minimal --format json
 - Invalid ref는 exit `2`, exact snapshot 누락 또는 store unavailable은 exit `3`, corrupt 또는 unsupported manifest는 exit `4`를 사용합니다. Typed failure는 stable CLI failure envelope를 반환합니다.
 - `query`는 working memory를 읽지 않습니다.
 - `--scope durable`에서는 snapshot에 인덱싱된 콘텐츠만 검색합니다.
-- `--scope session|harness|evidence|all`에서는 exact snapshot selection이 성공한 뒤에만 explicit artifact/evidence overlay를 함께 사용할 수 있으며, 결과는 여전히 sanitize된 상태로만 반환합니다.
+- `--scope session|harness|evidence|all`에서도 선택한 스냅샷에 포함된 자료만 사용합니다. 출력 전에 민감한 정보를 마스킹합니다.
 
 ## 관련 명령
 

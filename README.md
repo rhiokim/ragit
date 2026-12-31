@@ -484,7 +484,8 @@ For a normal product repository, accept the `safe` policy. For a repository that
 ## Memory OS MVP
 
 - `memory wrap`: save a session summary into `.ragit/memory/sessions/` and refresh working state in `.ragit/memory/working/`
-- `memory recall`: combine working state and exact snapshot-scoped retrieval into an agent-ready recall packet; if the snapshot is unavailable, return an explicit keyword-only degraded packet from working memory and reviewed artifacts
+- `memory recall` selects one working state for the requested goal. It checks the current state first, then saved sessions from newest to oldest. The source commit must be HEAD or an ancestor. Unbound work can resume before the first commit. A warning identifies an incompatible current state without exposing its contents.
+- Recall adds relevant local artifacts for the same goal and commit history. If the snapshot is unavailable, it reports degraded retrieval and uses keyword matching for artifacts.
 - `memory promote`: crystallize promotion candidates into long-term docs under `docs/memory/**`; review and commit those docs before running ingest
 
 This split is intentional:
@@ -592,6 +593,9 @@ Review the generated foundational drafts before committing them. If the selected
 - An omitted `--at` selects only the exact current HEAD manifest. `--at` accepts `HEAD`, a full commit SHA, or a unique hexadecimal commit prefix and still loads only that exact commit.
 - A nearest indexed ancestor is recovery guidance, never an automatic retrieval result.
 - Dirty worktree reads stay pinned to the committed snapshot, exclude uncommitted content, and return a warning.
+- `query` and `context pack` use only the selected manifest's chunk IDs and matching versions. To include session, harness and evidence records, run `ragit ingest --all --scope all` at the intended commit. Later reviews affect subsequent ingests. Use `memory recall` for active local work.
+- If embedding policy excludes artifact or evidence vectors, new all-scope snapshots keep their keyword-searchable text locally. Older snapshots without this text require re-ingest to include it.
+- Incremental ingest invalidates both sides of a rename and removes prior document versions when replacements are blocked or unsupported. Rebuild any affected historical snapshot at its commit with `ragit ingest --all` and the desired scope.
 - 1st pass: zvec vector search scoped to the snapshot manifest
 - 2nd pass: keyword score
 - Retrieval subtotal in hybrid mode: `alpha * vector + (1-alpha) * keyword` (default `alpha=0.7`)
