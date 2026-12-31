@@ -118,6 +118,7 @@ export interface OpenLoopRegistry {
 }
 
 export interface RecallPacket {
+  evidence: import("./commandInputs.js").EvidenceBaseline & { changes: ("head" | "scope" | "candidates")[] };
   sessionIntegrity: "verified" | "legacy" | "none";
   budget: import("./recall-budget.js").RecallBudget;
   goal: string;

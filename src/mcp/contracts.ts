@@ -105,6 +105,14 @@ export const RAGIT_MCP_TOOLS: Tool[] = [
       properties: {
         goal: { type: "string", minLength: 1 },
         sessionId: { type: "string", pattern: RECALL_SESSION_ID_PATTERN },
+        evidence: {
+          type: "object", additionalProperties: false, required: ["scope", "headSha", "fingerprint"],
+          properties: {
+            scope: { type: "string", enum: ["goal", "session"] },
+            headSha: { type: ["string", "null"], pattern: "^(?:[a-f0-9]{40}|[a-f0-9]{64})$" },
+            fingerprint: { type: "string", pattern: "^[a-f0-9]{64}$" },
+          },
+        },
         budget: { type: "integer", minimum: 1, maximum: MAX_MCP_BUDGET },
         view: VIEW_SCHEMA,
       },

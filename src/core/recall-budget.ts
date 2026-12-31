@@ -10,7 +10,7 @@ export interface RecallBudget {
   used: number;
   required: number;
   omitted: Partial<Record<Field, number>>;
-  retry?: { goal: string; sessionId?: string; budget: number };
+  retry?: import("./commandInputs.js").RecallCommandInput & { budget: number };
 }
 
 export const validateRecallBudget = (goal: string, limit: number): void => {
@@ -68,7 +68,9 @@ export const budgetRecall = (packet: Omit<RecallPacket, "budget">, limit: number
   if (Object.keys(budget.omitted).length) {
     const missing = Object.entries(budget.omitted).map(([field, count]) => `${field}=${count}`).join(", ");
     const selected = sessionId ?? packet.latestSessionId;
-    budget.retry = { goal: packet.goal, ...(selected ? { sessionId: selected } : {}), budget: budget.required };
+    const { scope, headSha, fingerprint } = packet.evidence;
+    budget.retry = { goal: packet.goal, ...(selected ? { sessionId: selected } : {}),
+      budget: budget.required, evidence: { scope, headSha, fingerprint } };
     const selection = selected ? `--session-id ${selected} ` : "";
     warnings.push(`Recall 예산으로 생략한 항목(${missing})을 보려면 같은 목표로 ${selection}--budget ${budget.required} --view full 옵션을 사용하세요.`);
   }

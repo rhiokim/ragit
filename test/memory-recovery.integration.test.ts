@@ -98,7 +98,8 @@ it("T2.4 pins the automatic budget retry across a newer wrap", async () => {
   const first = await runMemoryWrap(cwd, wrap(1));
   const { packet } = await recallMemory(cwd, goal, { budget: 2 });
   const retry = packet.budget.retry;
-  expect(retry).toEqual({ goal, sessionId: first.sessionId, budget: packet.budget.required });
+  expect(retry).toEqual({ goal, sessionId: first.sessionId, budget: packet.budget.required,
+    evidence: { scope: packet.evidence.scope, headSha: first.sourceHeadSha, fingerprint: packet.evidence.fingerprint } });
   expect(packet.warnings.join(" ")).toContain("--session-id " + first.sessionId);
   await runMemoryWrap(cwd, wrap(2));
   expect((await recallMemory(cwd, goal)).packet.summary).toBe("checkpoint 2");

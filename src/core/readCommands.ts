@@ -98,10 +98,10 @@ export const createReadCommandExecutor = (
   },
 
   memoryRecall: async (cwd: string, value: unknown, options: ReadCommandOptions = {}) => {
-    const { goal, sessionId, budget } = normalizeRecallCommandInput(value);
+    const { goal, sessionId, budget, evidence } = normalizeRecallCommandInput(value);
     const view = normalizeCliView(options.view, "default");
     const { packet } = await dependencies.recallMemory(cwd, goal, {
-      sessionId, budget, executionPolicy: options.executionPolicy,
+      sessionId, budget, evidence, executionPolicy: options.executionPolicy,
     });
     return {
       view,

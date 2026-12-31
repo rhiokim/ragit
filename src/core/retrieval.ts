@@ -127,7 +127,7 @@ export const READ_ONLY_RETRIEVAL_POLICY: Readonly<RetrievalExecutionPolicy> = {
 };
 
 export interface UnifiedRetrievalResult {
-  recall?: { working: WorkingMemoryState | null; decisions: ReturnType<typeof resolveDecisions> };
+  recall?: { scope: "session" | "goal"; working: WorkingMemoryState | null; decisions: ReturnType<typeof resolveDecisions> };
   snapshotSha: string | null;
   snapshot: SnapshotMetadata;
   hits: RetrievalHit[];
@@ -596,7 +596,10 @@ export const runUnifiedRetrieval = async (cwd: string, request: UnifiedRetrieval
     const working = await request.artifactOptions.loadWorkingState(snapshot.resolvedSha, warnings);
     const decisions = resolveDecisions(config, selection?.manifest.docs ?? [], working?.decisions ?? [], Date.now());
     warnings.push(...decisions.warnings);
-    recall = { working, decisions };
+    // Explicit selection is always isolated. Automatic selection follows the
+    // linked session when present and otherwise retains goal-level observations.
+    const linked = request.artifactOptions.sessionId !== undefined || Boolean(working?.artifactRefs.length);
+    recall = { working, decisions, scope: linked ? "session" : "goal" };
   }
   let embeddingProfile: ReturnType<typeof resolveEmbeddingProfile> | null = null;
 
@@ -671,7 +674,8 @@ export const runUnifiedRetrieval = async (cwd: string, request: UnifiedRetrieval
     }
 
     if (request.artifactOptions?.mode === "recall") {
-      const sessionId = request.artifactOptions.sessionId;
+      const sessionId = request.artifactOptions.sessionId ??
+        (recall?.scope === "session" ? recall.working?.latestSessionId ?? undefined : undefined);
       const candidates = await buildRecallArtifactCandidates(
         retrievalRoot,
         request.artifactOptions.goal ?? sanitizedQuery.text,

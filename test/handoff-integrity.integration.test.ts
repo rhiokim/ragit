@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resolveRagitPaths } from "../src/core/project.js";
+import { reviewArtifacts, sessionMaterialize } from "../src/core/artifacts.js";
 import { eventLedgerFilePath, readLedgerEvents } from "../src/core/event-ledger.js";
 import { recallMemory, runMemoryWrap } from "../src/core/memory.js";
 
@@ -15,6 +17,13 @@ const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "u
 const file = (name: string) => path.join(cwd, name);
 const wrap = (summary: string) => runMemoryWrap(cwd, input(summary));
 const recall = async (options?: Parameters<typeof recallMemory>[2]) => (await recallMemory(cwd, goal, options)).packet;
+const capture = (day: number) => {
+  const createdAt = "2026-10-0" + day + "T01:00:00Z";
+  return sessionMaterialize(cwd, { goal, createdAt, turns: [], toolTraces: [
+    { traceId: "f" + day, command: "check", title: "checkout failure " + day, error: "Error: checkout failure " + day, createdAt },
+  ] });
+};
+
 beforeEach(async () => {
   cwd = await mkdtemp(path.join(tmpdir(), "ragit-t3-"));
   git("init", "-qb", "main");
@@ -58,6 +67,24 @@ it("T3.1 verifies masked bytes, refuses missing evidence and reads legacy record
   expect((await recall({ sessionId })).sessionIntegrity).toBe("legacy");
 });
 
+it("T3.2 keeps linked evidence across automatic and explicit retries", async () => {
+  const first = await capture(1);
+  const a = await runMemoryWrap(cwd, { ...input("checkpoint"), artifactRefs: first.artifactIds });
+  const second = await capture(2);
+  const full = await recall();
+  expect(full.retrievedHits.map(h => h.artifactId)).toEqual(first.artifactIds);
+  expect(full.evidence.scope).toBe("session");
+  const limited = await recall({ budget: 2 });
+  expect(limited.budget.retry?.evidence?.headSha).toBe(git("rev-parse", "HEAD"));
+  const retry = await recall(limited.budget.retry);
+  expect(retry.retrievedHits.map(h => h.citation)).toEqual(full.retrievedHits.map(h => h.citation));
+  expect(retry.retrievedHits.some(h => second.artifactIds.includes(h.artifactId!))).toBe(false);
+  git("commit", "-qm", "advance", "--allow-empty");
+  const moved = await recall(limited.budget.retry);
+  expect(moved.latestSessionId).toBe(a.sessionId);
+  expect(moved.evidence.changes).toContain("head");
+});
+
 it.each([1, 2])("T3.1 refuses to recreate a lost checkpoint before day %i", async day => {
   const payload = { ...input("first"), createdAt: "2026-10-01T01:00:00Z" };
   const a = await runMemoryWrap(cwd, payload);
@@ -97,4 +124,52 @@ it("T3.1 hashes actual legacy bytes and keeps corrupt retry errors private", asy
   const bytes = JSON.stringify({ ...raw, sessionId: raw.sessionId.replace("-v3-", "-") });
   await writeFile(session.replace("-v3-", "-"), bytes);
   expect((await runMemoryWrap(cwd, payload)).sessionDigest).toBe(createHash("sha256").update(bytes).digest("hex"));
+});
+
+it("T3.2 detects a review change before budgeting", async () => {
+  const { artifactIds } = await capture(1);
+  await runMemoryWrap(cwd, { ...input("save"), artifactRefs: artifactIds });
+  const limited = await recall({ budget: 2 });
+  await reviewArtifacts(cwd, { updates: [{ artifactId: artifactIds[0], nextStatus: "reviewed" }] });
+  expect((await recall(limited.budget.retry)).evidence.changes).toEqual(["candidates"]);
+});
+
+it("T3.2 detects a changed observation even when the stored source version is unchanged", async () => {
+  const { artifactIds } = await capture(1);
+  await runMemoryWrap(cwd, { ...input("save"), artifactRefs: artifactIds });
+  const limited = await recall({ budget: 2 });
+  const artifact = path.join(resolveRagitPaths(cwd).sessionArtifactsDir, artifactIds[0] + ".json");
+  const raw = JSON.parse(await readFile(artifact, "utf8"));
+  await writeFile(artifact, JSON.stringify({ ...raw, text: "checkout failure with a different explanation" }));
+  expect((await recall(limited.budget.retry)).evidence.changes).toContain("candidates");
+});
+
+it("T3.2 labels goal observations and narrows a pinned retry without widening explicit scope", async () => {
+  const { sessionId } = await wrap("start");
+  await capture(1);
+  const auto = await recall();
+  expect(auto.evidence.scope).toBe("goal");
+  expect(auto.retrievedHits.length).toBeGreaterThan(0);
+  const limited = await recall({ budget: 2 });
+  const retry = await recall(limited.budget.retry);
+  expect(retry.latestSessionId).toBe(sessionId);
+  expect(retry.evidence.scope).toBe("session");
+  expect(retry.evidence.changes).toContain("scope");
+  expect(retry.retrievedHits).toEqual([]);
+});
+
+it("T3.2 flags an expired working decision on retry even at the same HEAD", async () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-01T01:00:00Z"));
+  try {
+    const { sessionId } = await runMemoryWrap(cwd, { ...input("save"), decisions: [
+      { id: "policy", title: "Checkout", summary: "One attempt", validUntil: "2026-10-02" },
+    ] });
+    const small = await recall({ budget: 2, sessionId });
+    now.mockReturnValue(Date.parse("2026-10-03T01:00:00Z"));
+    const repeated = await recall(small.budget.retry);
+    expect(repeated.relatedDecisions).toEqual([]);
+    expect(repeated.evidence.changes).toEqual(["candidates"]);
+  } finally {
+    now.mockRestore();
+  }
 });
