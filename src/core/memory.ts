@@ -10,7 +10,7 @@ import { loadConfig, loadConfigOrDefault } from "./config.js";
 import { decisionFrontmatter, decisionIdentifier, isDecisionSection, normalizeDecisionPolicy, policyKeys } from "./decision-policy.js";
 import { planCanonicalDoc, reconcileDocs } from "./doc-authority.js";
 import { appendLedgerEvent, readWrapEvents, type ReviewIndex } from "./event-ledger.js";
-import { activeRefs, decisionBaseline, fallbackDecisionTitle, reviewDecisions, workingReview } from "./handoff-decisions.js";
+import { activeRefs, decisionBaseline, fallbackDecisionTitle, restoreDecisionRefs, reviewDecisions, workingReview } from "./handoff-decisions.js";
 import { RagitOperationalError } from "./errors.js";
 import { toRepoPath } from "./identity.js";
 import {
@@ -529,6 +529,7 @@ const toWorkingState = (record: SessionWrapRecord): WorkingMemoryState => ({
   decisionIds: record.decisionIds,
   linkedDecisionIds: record.linkedDecisionIds,
   decisionRefs: record.decisionRefs,
+  decisionBaseline: record.decisionBaseline,
   workingDecisionIds: record.workingDecisionIds,
   artifactLinks: record.artifactLinks,
   goal: record.goal,
@@ -601,12 +602,12 @@ const validateSavedFields = (value: Pick<SessionWrapRecord, "decisions" | "openL
 
 const decodeSession = (value: SessionWrapRecord, sessionId: string): SessionWrapRecord => {
   validateRecallSessionId(sessionId);
-  const { sessionId: storedId, decisionRefs, workingDecisionIds, artifactLinks, linkedDecisionIds, ...saved } = value;
+  const { sessionId: storedId, decisionRefs, decisionBaseline, workingDecisionIds, artifactLinks, linkedDecisionIds, ...saved } = value;
   if (storedId !== sessionId || saved.sourceHeadSha === undefined) throw new Error("Invalid session metadata");
   const input = normalizeSessionWrapInput(saved);
   validateSavedFields(saved);
   if (!input.createdAt) throw new Error("Invalid session timestamp");
-  return { ...input, sessionId, ...(verifiedId.test(sessionId) ? { decisionRefs, workingDecisionIds, artifactLinks, linkedDecisionIds } : {}), artifactRefs: input.artifactRefs ?? [],
+  return { ...input, sessionId, ...(verifiedId.test(sessionId) ? { decisionRefs, decisionBaseline, workingDecisionIds, artifactLinks, linkedDecisionIds } : {}), artifactRefs: input.artifactRefs ?? [],
     createdAt: input.createdAt, sourceHeadSha: input.sourceHeadSha ?? null };
 };
 
@@ -815,6 +816,7 @@ const wrapSession = async (
   if (verifiedId.test(sessionId)) {
     const baseline = existing ?? await decisionBaseline(cwd, config, rawRecord);
     rawRecord.decisionRefs = baseline.decisionRefs;
+    rawRecord.decisionBaseline = baseline.decisionBaseline;
     rawRecord.linkedDecisionIds = baseline.linkedDecisionIds;
     rawRecord.workingDecisionIds = baseline.workingDecisionIds;
     rawRecord.artifactLinks = existing ? existing.artifactLinks
@@ -828,7 +830,9 @@ const wrapSession = async (
     config.security.admission_mode,
   );
   const sanitizedRecord = sanitizeStructuredValue(admittedRecord.value, "memory.wrap");
-  const working = toWorkingState(sanitizedRecord.value);
+  // current.json is only a projection. The immutable session owns the comparison data.
+  const { decisionRefs: _refs, decisionBaseline: _baseline, linkedDecisionIds: _linked,
+    workingDecisionIds: _working, artifactLinks: _links, ...working } = toWorkingState(sanitizedRecord.value);
   const sanitizedWorking = sanitizeStructuredValue(working, "memory.wrap");
   const registry: OpenLoopRegistry = {
     latestSessionId: sessionId,
@@ -959,6 +963,7 @@ export const recallMemory = async (
   const { working, decisions, scope, links, required } = search.recall;
   const headSha = search.snapshot.resolvedSha;
   const currentRefs = search.snapshotSha ? activeRefs(decisions) : null;
+  if (working?.decisionBaseline && currentRefs) working.decisionRefs = await restoreDecisionRefs(cwd, config, working);
   const decisionReview = reviewDecisions(working, currentRefs, decisions);
   if (required && required.paths.size !== required.items.length) decisionReview.status = "unavailable";
   if (decisionReview.status === "changed") warnings.push("저장 시점과 적용 가능한 ADR이 달라졌습니다. 다음 행동을 재검토하세요.");

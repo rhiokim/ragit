@@ -19,7 +19,12 @@ export const activeRefs = (decisions: Decisions): DecisionRef[] =>
   [...decisions.indexed].flatMap(([path, node]) =>
     node.hash && !decisions.excluded.has(path) ? [{ id: node.id, path, hash: node.hash }] : []);
 
-export const decisionBaseline = async (cwd: string, config: RagitConfig, record: SessionWrapRecord) => {
+const referenceDigest = (refs: DecisionRef[]) =>
+  createHash("sha256").update(JSON.stringify(refs)).digest("hex");
+
+type SourceState = Pick<SessionWrapRecord, "sourceHeadSha" | "decisions">;
+
+const sourceDecisions = async (cwd: string, config: RagitConfig, record: SourceState, evaluatedAt: number) => {
   const sha = record.sourceHeadSha;
   let manifest = null;
   try {
@@ -27,12 +32,29 @@ export const decisionBaseline = async (cwd: string, config: RagitConfig, record:
   } catch (error) {
     if (!isRagitOperationalError(error)) throw error;
   }
-  const resolved = resolveDecisions(config, manifest?.docs ?? [], record.decisions, Date.now());
+  const resolved = resolveDecisions(config, manifest?.docs ?? [], record.decisions, evaluatedAt);
+  return { resolved, refs: manifest ? activeRefs(resolved) : null };
+};
+
+export const decisionBaseline = async (cwd: string, config: RagitConfig, record: SessionWrapRecord) => {
+  const evaluatedAt = Date.now();
+  const { resolved, refs } = await sourceDecisions(cwd, config, record, evaluatedAt);
+  // Small checkpoints remain self-contained. Reuse the existing immutable
+  // snapshot for larger sets without introducing another store or write.
+  const compact = refs && Buffer.byteLength(JSON.stringify(refs)) > 4096;
   return {
-    linkedDecisionIds: manifest ? linkedDecisions(record.decisionIds, resolved) : undefined,
-    decisionRefs: manifest ? activeRefs(resolved) : null,
+    linkedDecisionIds: refs ? linkedDecisions(record.decisionIds, resolved) : undefined,
+    decisionRefs: compact ? undefined : refs,
+    decisionBaseline: compact ? { evaluatedAt, digest: referenceDigest(refs) } : undefined,
     workingDecisionIds: record.decisions.length ? resolved.working.map(d => d.id) : undefined,
   };
+};
+
+export const restoreDecisionRefs = async (cwd: string, config: RagitConfig, working: WorkingMemoryState) => {
+  const baseline = working.decisionBaseline;
+  if (!baseline) return working.decisionRefs;
+  const { refs } = await sourceDecisions(cwd, config, working, baseline.evaluatedAt);
+  return refs && referenceDigest(refs) === baseline.digest ? refs : null;
 };
 
 export const workingReview = (working: WorkingMemoryState | null, decisions: Decisions): string[] => {

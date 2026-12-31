@@ -106,6 +106,7 @@ interface CheckpointBaseline {
   linkedDecisionIds?: string[];
   artifactLinks?: ArtifactLink[];
   decisionRefs?: DecisionRef[] | null;
+  decisionBaseline?: { evaluatedAt: number; digest: string };
   workingDecisionIds?: string[];
 }
 
