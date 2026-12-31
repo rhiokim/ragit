@@ -1,12 +1,12 @@
-import { access, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir } from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { assertAllowedKeys, assertRepoRelativePathArray } from "./cliInput.js";
 import { CliView } from "./cliContract.js";
 import { loadArtifactRecord } from "./artifacts.js";
-import { loadConfig } from "./config.js";
-import { createDoc, reconcileDocs } from "./doc-authority.js";
+import { CONFIG_PATH, defaultConfig, loadConfig } from "./config.js";
+import { canonicalDirectory, planCanonicalDoc, reconcileDocs } from "./doc-authority.js";
 import { appendLedgerEvent } from "./event-ledger.js";
 import { toRepoPath } from "./identity.js";
 import {
@@ -23,6 +23,7 @@ import {
   SessionWrapRecord,
   WorkingMemoryState,
 } from "./memoryTypes.js";
+import { withMemoryWrite, type MemoryWrite } from "./memory-write.js";
 import { ensureRagitStructure } from "./project.js";
 import { runUnifiedRetrieval } from "./retrieval.js";
 import { projectRetrievalHits } from "./output.js";
@@ -42,10 +43,6 @@ import {
 } from "./security.js";
 
 interface ResolvedMemoryPaths {
-  corpusDir: string;
-  decisionsDir: string;
-  glossaryDir: string;
-  plansDir: string;
   sessionDir: string;
   workingDir: string;
   currentPath: string;
@@ -56,8 +53,9 @@ const fileExists = async (target: string): Promise<boolean> => {
   try {
     await access(target, constants.F_OK);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
   }
 };
 
@@ -80,13 +78,28 @@ const asOptionalString = (value: unknown): string | undefined => {
   return normalized.length > 0 ? normalized : undefined;
 };
 
-const asStringArray = (value: unknown): string[] => {
-  if (!Array.isArray(value)) return [];
-  return value
-    .filter((entry): entry is string => typeof entry === "string")
-    .map((entry) => entry.trim())
-    .filter(Boolean);
+const asArray = (value: unknown, label: string, optional = false): unknown[] => {
+  if (value === undefined && optional) return [];
+  if (!Array.isArray(value)) throw new Error(`memory payload의 ${label} 값은 배열이어야 합니다.`);
+  return value;
 };
+
+const asStringArray = (value: unknown, label: string, optional = true): string[] =>
+  asArray(value, label, optional).map((entry, index) => asString(entry, `${label}[${index}]`));
+
+const normalizeTimestamp = (value: unknown): string | undefined => {
+  if (value === undefined) return undefined;
+  const timestamp = asString(value, "createdAt");
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(timestamp) ||
+      !Number.isFinite(Date.parse(timestamp)) ||
+      new Date(timestamp.slice(0, 10)).toISOString().slice(0, 10) !== timestamp.slice(0, 10)) {
+    throw new Error("createdAt 값은 시간대가 포함된 ISO 8601 시각이어야 합니다.");
+  }
+  return new Date(timestamp).toISOString();
+};
+
+const memoryConfig = async (cwd: string): Promise<RagitConfig> =>
+  (await fileExists(path.join(cwd, CONFIG_PATH))) ? loadConfig(cwd) : defaultConfig();
 
 const stableId = (...parts: string[]): string => createHash("sha1").update(parts.join(":")).digest("hex");
 const createGoalId = (goal: string): string => `goal_${stableId(goal).slice(0, 12)}`;
@@ -150,9 +163,9 @@ const normalizeDecision = (value: unknown): MemoryDecision => {
     title,
     summary,
     rationale: asOptionalString(raw.rationale),
-    alternatives: asStringArray(raw.alternatives),
-    consequences: asStringArray(raw.consequences),
-    relatedFiles: assertRepoRelativePathArray(asStringArray(raw.relatedFiles), "decisions[].relatedFiles"),
+    alternatives: asStringArray(raw.alternatives, "alternatives"),
+    consequences: asStringArray(raw.consequences, "consequences"),
+    relatedFiles: assertRepoRelativePathArray(asStringArray(raw.relatedFiles, "relatedFiles"), "decisions[].relatedFiles"),
   };
 };
 
@@ -164,16 +177,17 @@ const normalizeOpenLoop = (value: unknown): MemoryOpenLoop => {
   assertAllowedKeys(raw, ["id", "title", "status", "nextAction", "blockingConditions", "relatedFiles", "sourceSessionId"], "openLoops[]");
   const title = asString(raw.title, "openLoops[].title");
   const nextAction = asString(raw.nextAction, "openLoops[].nextAction");
-  const status = asOptionalString(raw.status);
-  const normalizedStatus =
-    status === "blocked" || status === "in_progress" || status === "closed" ? status : "open";
+  const status = raw.status === undefined ? "open" : asString(raw.status, "openLoops[].status");
+  if (status !== "open" && status !== "blocked" && status !== "in_progress" && status !== "closed") {
+    throw new Error("openLoops[].status 값이 올바르지 않습니다.");
+  }
   return {
     id: asOptionalString(raw.id) ?? stableId(title, nextAction),
     title,
-    status: normalizedStatus,
+    status,
     nextAction,
-    blockingConditions: asStringArray(raw.blockingConditions),
-    relatedFiles: assertRepoRelativePathArray(asStringArray(raw.relatedFiles), "openLoops[].relatedFiles"),
+    blockingConditions: asStringArray(raw.blockingConditions, "blockingConditions"),
+    relatedFiles: assertRepoRelativePathArray(asStringArray(raw.relatedFiles, "relatedFiles"), "openLoops[].relatedFiles"),
     sourceSessionId: asOptionalString(raw.sourceSessionId),
   };
 };
@@ -183,6 +197,7 @@ const normalizePromotionCandidate = (value: unknown): PromotionCandidate => {
     throw new Error("memory payload의 promotionCandidates 항목은 객체여야 합니다.");
   }
   const raw = value as Record<string, unknown>;
+  const kind = asString(raw.kind, "promotionCandidates[].kind");
   assertAllowedKeys(
     raw,
     [
@@ -204,14 +219,13 @@ const normalizePromotionCandidate = (value: unknown): PromotionCandidate => {
     ],
     "promotionCandidates[]",
   );
-  const kind = asString(raw.kind, "promotionCandidates[].kind");
   const title = asString(raw.title, "promotionCandidates[].title");
   const summary = asString(raw.summary, "promotionCandidates[].summary");
   const base = {
     id: asOptionalString(raw.id),
     title,
     summary,
-    tags: asStringArray(raw.tags),
+    tags: asStringArray(raw.tags, "tags"),
   };
   if (kind === "decision") {
     return {
@@ -219,8 +233,8 @@ const normalizePromotionCandidate = (value: unknown): PromotionCandidate => {
       kind,
       context: asOptionalString(raw.context),
       decision: asOptionalString(raw.decision),
-      consequences: asStringArray(raw.consequences),
-      alternatives: asStringArray(raw.alternatives),
+      consequences: asStringArray(raw.consequences, "consequences"),
+      alternatives: asStringArray(raw.alternatives, "alternatives"),
     };
   }
   if (kind === "glossary") {
@@ -229,22 +243,22 @@ const normalizePromotionCandidate = (value: unknown): PromotionCandidate => {
       kind,
       term: asOptionalString(raw.term),
       definition: asOptionalString(raw.definition),
-      aliases: asStringArray(raw.aliases),
+      aliases: asStringArray(raw.aliases, "aliases"),
     };
   }
   if (kind === "plan") {
     return {
       ...base,
       kind,
-      milestones: asStringArray(raw.milestones),
-      workBreakdown: asStringArray(raw.workBreakdown),
+      milestones: asStringArray(raw.milestones, "milestones"),
+      workBreakdown: asStringArray(raw.workBreakdown, "workBreakdown"),
     };
   }
   if (kind === "constraint" || kind === "feedback" || kind === "failure" || kind === "insight") {
     return {
       ...base,
       kind,
-      details: asStringArray(raw.details),
+      details: asStringArray(raw.details, "details"),
     };
   }
   throw new Error(`지원하지 않는 promotionCandidates[].kind 값입니다: ${kind}`);
@@ -261,16 +275,18 @@ export const normalizeSessionWrapInput = (value: unknown): SessionWrapInput => {
     "memory wrap",
   );
   const episodeRaw = raw.episode;
+  if (episodeRaw !== undefined) {
+    if (!episodeRaw || typeof episodeRaw !== "object" || Array.isArray(episodeRaw)) throw new Error("episode 값은 객체여야 합니다.");
+    assertAllowedKeys(episodeRaw as Record<string, unknown>, ["id", "title"], "episode");
+  }
   return {
     goal: asString(raw.goal, "goal"),
     summary: asString(raw.summary, "summary"),
-    constraints: asStringArray(raw.constraints),
-    decisions: Array.isArray(raw.decisions) ? raw.decisions.map(normalizeDecision) : [],
-    openLoops: Array.isArray(raw.openLoops) ? raw.openLoops.map(normalizeOpenLoop) : [],
-    nextActions: asStringArray(raw.nextActions),
-    promotionCandidates: Array.isArray(raw.promotionCandidates)
-      ? raw.promotionCandidates.map(normalizePromotionCandidate)
-      : [],
+    constraints: asStringArray(raw.constraints, "constraints", false),
+    decisions: asArray(raw.decisions, "decisions").map(normalizeDecision),
+    openLoops: asArray(raw.openLoops, "openLoops").map(normalizeOpenLoop),
+    nextActions: asStringArray(raw.nextActions, "nextActions", false),
+    promotionCandidates: asArray(raw.promotionCandidates, "promotionCandidates", true).map(normalizePromotionCandidate),
     episode:
       episodeRaw && typeof episodeRaw === "object" && !Array.isArray(episodeRaw)
         ? {
@@ -278,9 +294,9 @@ export const normalizeSessionWrapInput = (value: unknown): SessionWrapInput => {
             title: asOptionalString((episodeRaw as Record<string, unknown>).title),
           }
         : undefined,
-    artifactRefs: asStringArray(raw.artifactRefs),
-    sourceHeadSha: raw.sourceHeadSha === null ? null : asOptionalString(raw.sourceHeadSha),
-    createdAt: asOptionalString(raw.createdAt),
+    artifactRefs: asStringArray(raw.artifactRefs, "artifactRefs"),
+    sourceHeadSha: raw.sourceHeadSha == null ? raw.sourceHeadSha : asString(raw.sourceHeadSha, "sourceHeadSha"),
+    createdAt: normalizeTimestamp(raw.createdAt),
   };
 };
 
@@ -295,25 +311,21 @@ export const normalizePromotionBatchInput = (value: unknown): PromotionBatchInpu
   }
   const raw = value as Record<string, unknown>;
   assertAllowedKeys(raw, ["promotionCandidates", "sourceSessionId", "sourceHeadSha", "sessionId", "artifactRefs"], "memory promote");
+  const source = raw.sourceSessionId == null ? raw.sourceSessionId : asString(raw.sourceSessionId, "sourceSessionId");
+  const alias = raw.sessionId == null ? raw.sessionId : asString(raw.sessionId, "sessionId");
+  if (source && alias && source !== alias) throw new Error("sourceSessionId와 sessionId가 일치해야 합니다.");
   return {
-    promotionCandidates: Array.isArray(raw.promotionCandidates)
-      ? raw.promotionCandidates.map(normalizePromotionCandidate)
-      : [],
-    sourceSessionId: raw.sourceSessionId === null ? null : asOptionalString(raw.sourceSessionId),
-    sourceHeadSha: raw.sourceHeadSha === null ? null : asOptionalString(raw.sourceHeadSha),
-    artifactRefs: Array.isArray(raw.artifactRefs) ? raw.artifactRefs.map((entry) => asString(entry, "memory promote.artifactRefs[]")) : [],
+    promotionCandidates: asArray(raw.promotionCandidates, "promotionCandidates", true).map(normalizePromotionCandidate),
+    sourceSessionId: source ?? alias ?? null,
+    sourceHeadSha: raw.sourceHeadSha == null ? raw.sourceHeadSha : asString(raw.sourceHeadSha, "sourceHeadSha"),
+    artifactRefs: asStringArray(raw.artifactRefs, "artifactRefs"),
   };
 };
 
 const resolveMemoryPaths = (cwd: string, config: RagitConfig): ResolvedMemoryPaths => {
-  const corpusDir = path.resolve(cwd, config.memory.corpus_dir);
   const sessionDir = path.resolve(cwd, config.memory.session_dir);
   const workingDir = path.resolve(cwd, config.memory.working_dir);
   return {
-    corpusDir,
-    decisionsDir: path.join(corpusDir, "decisions"),
-    glossaryDir: path.join(corpusDir, "glossary"),
-    plansDir: path.join(corpusDir, "plans"),
     sessionDir,
     workingDir,
     currentPath: path.join(workingDir, "current.json"),
@@ -321,17 +333,9 @@ const resolveMemoryPaths = (cwd: string, config: RagitConfig): ResolvedMemoryPat
   };
 };
 
-const ensureMemoryLayout = async (
-  paths: ResolvedMemoryPaths,
-  options: { includeCorpus?: boolean } = {},
-): Promise<void> => {
+const ensureMemoryLayout = async (paths: ResolvedMemoryPaths): Promise<void> => {
   await mkdir(paths.sessionDir, { recursive: true });
   await mkdir(paths.workingDir, { recursive: true });
-  if (options.includeCorpus ?? true) {
-    await mkdir(paths.decisionsDir, { recursive: true });
-    await mkdir(paths.glossaryDir, { recursive: true });
-    await mkdir(paths.plansDir, { recursive: true });
-  }
 };
 
 const readJsonIfExists = async <T>(target: string): Promise<T | null> => {
@@ -340,9 +344,7 @@ const readJsonIfExists = async <T>(target: string): Promise<T | null> => {
   return JSON.parse(content) as T;
 };
 
-const writeJson = async (target: string, payload: unknown): Promise<void> => {
-  await writeFile(target, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-};
+const jsonFile = (payload: unknown): string => JSON.stringify(payload, null, 2) + "\n";
 
 const safeHeadSha = async (cwd: string): Promise<string | null> => {
   try {
@@ -352,11 +354,21 @@ const safeHeadSha = async (cwd: string): Promise<string | null> => {
   }
 };
 
-const toSessionTimestamp = (isoString: string): string => isoString.replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
-
-const createSessionId = (createdAt: string, goal: string): string => {
-  const seed = createHash("sha1").update(goal).digest("hex").slice(0, 8);
-  return `${toSessionTimestamp(createdAt)}-${seed}`;
+const createSessionId = async (
+  directory: string,
+  createdAt: string,
+  payload: SessionWrapInput,
+  sourceHeadSha: string | null,
+): Promise<string> => {
+  const timestamp = createdAt.replace(/[-:]/g, "").replace(/\.(\d{3})Z$/, "Z-$1");
+  const digest = createHash("sha256")
+    .update(JSON.stringify({ ...payload, createdAt, sourceHeadSha }))
+    .digest("hex").slice(0, 24);
+  const existing = (await sessionFilesNewestFirst(directory)).filter((name) => name.startsWith(`${timestamp}-`));
+  const retry = existing.find((name) => name.endsWith(`-${digest}.json`));
+  if (retry) return retry.slice(0, -5);
+  const ordinal = existing.length ? Number(existing[0].split("-")[2]) + 1 : 1;
+  return `${timestamp}-${String(ordinal).padStart(8, "0")}-${digest}`;
 };
 
 const activeOpenLoops = (items: MemoryOpenLoop[]): MemoryOpenLoop[] => items.filter((item) => item.status !== "closed");
@@ -427,6 +439,7 @@ const renderRetrievedHits = (hits: RetrievalHit[], view: CliView): string[] => {
     "## Retrieved Hits",
     ...projectRetrievalHits(hits, view).flatMap((hit, index) => [
       `${index + 1}. [${hit.citation.id}] \`${hit.path}\` · ${hit.sectionTitle} · score=${hit.scoreFinal.toFixed(4)}`,
+      ...(hit.artifactKind && hit.artifactStatus ? [`   - [${hit.artifactKind}/${hit.artifactStatus}]`] : []),
       `   - ${hit.text ?? hit.excerpt ?? ""}`,
     ]),
     "",
@@ -469,6 +482,9 @@ export const formatRecallPacket = (packet: RecallPacket, view: CliView = "defaul
     `- redaction_applied: ${projected.redactionSummary?.applied ?? false}`,
     `- masked_count: ${projected.redactionSummary?.maskedCount ?? 0}`,
     "",
+    "## Progress",
+    projected.summary ?? "없음",
+    "",
     ...renderStringList("Constraints", projected.constraints),
     ...renderOpenLoops(projected.openLoops),
     ...renderDecisions(projected.relatedDecisions),
@@ -503,7 +519,7 @@ export const loadWorkingMemoryState = async (cwd: string): Promise<WorkingMemory
   await ensureRagitStructure(cwd);
   const config = await loadConfig(cwd);
   const paths = resolveMemoryPaths(cwd, config);
-  await ensureMemoryLayout(paths, { includeCorpus: false });
+  await ensureMemoryLayout(paths);
   return readJsonIfExists<WorkingMemoryState>(paths.currentPath);
 };
 
@@ -511,7 +527,7 @@ export const loadOpenLoopRegistry = async (cwd: string): Promise<OpenLoopRegistr
   await ensureRagitStructure(cwd);
   const config = await loadConfig(cwd);
   const paths = resolveMemoryPaths(cwd, config);
-  await ensureMemoryLayout(paths, { includeCorpus: false });
+  await ensureMemoryLayout(paths);
   return readJsonIfExists<OpenLoopRegistry>(paths.openLoopsPath);
 };
 
@@ -520,8 +536,10 @@ const sessionFilesNewestFirst = async (directory: string): Promise<string[]> => 
     if (error.code === "ENOENT") return [];
     throw error;
   });
+  // Legacy names had second precision and a goal hash only.
+  const sortKey = (name: string) => name.replace(/Z-([0-9a-f]{8}\.json)$/, "Z-000-00000000-$1");
   return files.filter((name) => name.endsWith(".json"))
-    .sort((left, right) => right.localeCompare(left));
+    .sort((left, right) => sortKey(right).localeCompare(sortKey(left)));
 };
 
 const selectWorkingState = async (
@@ -553,26 +571,31 @@ export const loadLatestSessionWrap = async (cwd: string): Promise<SessionWrapRec
   await ensureRagitStructure(cwd);
   const config = await loadConfig(cwd);
   const paths = resolveMemoryPaths(cwd, config);
-  await ensureMemoryLayout(paths, { includeCorpus: false });
-  const files = (await readdir(paths.sessionDir))
-    .filter((name) => name.endsWith(".json"))
-    .sort((left, right) => right.localeCompare(left));
-  const latest = files[0];
+  await ensureMemoryLayout(paths);
+  const [latest] = await sessionFilesNewestFirst(paths.sessionDir);
   if (!latest) return null;
   return readJsonIfExists<SessionWrapRecord>(path.join(paths.sessionDir, latest));
 };
 
-export const runMemoryWrap = async (cwd: string, payload: SessionWrapInput, dryRun = false): Promise<MemoryWrapResult> => {
-  await ensureRagitStructure(cwd);
-  const config = await loadConfig(cwd);
+export const runMemoryWrap = async (cwd: string, input: SessionWrapInput, dryRun = false): Promise<MemoryWrapResult> => {
+  const payload = normalizeSessionWrapInput(input);
+  const config = await memoryConfig(cwd);
   assertKnowledgeWriteSecurity(config, "memory.wrap", dryRun);
-  const paths = resolveMemoryPaths(cwd, config);
-  await ensureMemoryLayout(paths, { includeCorpus: false });
+  const execute = (write?: MemoryWrite) => wrapSession(cwd, config, payload, write);
+  return dryRun ? execute() : withMemoryWrite(cwd, "memory-wrap", execute);
+};
 
+const wrapSession = async (
+  cwd: string,
+  config: RagitConfig,
+  payload: SessionWrapInput,
+  write?: MemoryWrite,
+): Promise<MemoryWrapResult> => {
+  const paths = resolveMemoryPaths(cwd, config);
   const createdAt = payload.createdAt ?? new Date().toISOString();
   const currentHeadSha = await safeHeadSha(cwd);
-  const sourceHeadSha = payload.sourceHeadSha ?? currentHeadSha;
-  const sessionId = createSessionId(createdAt, payload.goal);
+  const sourceHeadSha = payload.sourceHeadSha === "HEAD" ? currentHeadSha : payload.sourceHeadSha ?? currentHeadSha;
+  const sessionId = await createSessionId(paths.sessionDir, createdAt, payload, sourceHeadSha);
   const sessionPath = path.join(paths.sessionDir, `${sessionId}.json`);
 
   const rawRecord: SessionWrapRecord = {
@@ -607,7 +630,14 @@ export const runMemoryWrap = async (cwd: string, payload: SessionWrapInput, dryR
   };
   const sanitizedRegistry = sanitizeStructuredValue(registry, "memory.wrap");
 
-  if (!dryRun) {
+  const existing = await readJsonIfExists<SessionWrapRecord>(sessionPath);
+  if (existing && JSON.stringify(existing) !== JSON.stringify(sanitizedRecord.value)) {
+    throw new Error("동일한 ID의 세션 내용이 달라 기존 기록을 보존했습니다.");
+  }
+  if (write && !existing) {
+    await write.create(sessionPath, jsonFile(sanitizedRecord.value));
+    await write.replace(paths.openLoopsPath, jsonFile(sanitizedRegistry.value));
+    await write.replace(paths.currentPath, jsonFile(sanitizedWorking.value));
     await appendAdmissionRecord(cwd, admittedRecord.admission, createdAt);
     await appendMemoryAdmissionEvent(
       cwd,
@@ -619,9 +649,6 @@ export const runMemoryWrap = async (cwd: string, payload: SessionWrapInput, dryR
       [toRepoPath(cwd, sessionPath)],
       "memory.wrap",
     );
-    await writeJson(sessionPath, sanitizedRecord.value);
-    await writeJson(paths.currentPath, sanitizedWorking.value);
-    await writeJson(paths.openLoopsPath, sanitizedRegistry.value);
     await persistQuarantineSummary(cwd, config, {
       surface: "memory.wrap",
       sourceRef: toRepoPath(cwd, sessionPath),
@@ -653,10 +680,10 @@ export const runMemoryWrap = async (cwd: string, payload: SessionWrapInput, dryR
       episodeId: payload.episode?.id ?? null,
       sessionId,
       sourceHeadSha,
-      summary: `Wrapped session state for ${payload.goal}`,
-      artifactIds: payload.artifactRefs ?? [],
+      summary: `Wrapped session state for ${working.goal}`,
+      artifactIds: working.artifactRefs,
       openLoops: sanitizedWorking.value.openLoops.map((item) => item.id),
-      nextActions: payload.nextActions,
+      nextActions: working.nextActions,
       provenance: {
         actor: "assistant",
         producer: "ragit",
@@ -677,7 +704,7 @@ export const runMemoryWrap = async (cwd: string, payload: SessionWrapInput, dryR
     currentPath: toRepoPath(cwd, paths.currentPath),
     openLoopsPath: toRepoPath(cwd, paths.openLoopsPath),
     sourceHeadSha,
-    dryRun,
+    dryRun: !write,
     admission: admittedRecord.admission,
     warnings,
   };
@@ -688,7 +715,7 @@ export const recallMemory = async (cwd: string, goal: string): Promise<{ packet:
   await ensureRagitStructure(cwd);
   const config = await loadConfig(cwd);
   const paths = resolveMemoryPaths(cwd, config);
-  await ensureMemoryLayout(paths, { includeCorpus: false });
+  await ensureMemoryLayout(paths);
 
   const search = await runUnifiedRetrieval(cwd, {
     query: sanitizedGoal.text,
@@ -703,24 +730,22 @@ export const recallMemory = async (cwd: string, goal: string): Promise<{ packet:
   const retrievedHits = search.hits;
   const warnings = [...search.warnings];
   const working = await selectWorkingState(cwd, paths, sanitizedGoal.text, search.snapshot.resolvedSha, warnings);
-  const canonicalRoot = (config.docs_authority.canonical_root || "docs").replaceAll("\\", "/").replace(/\/+$/, "");
-  const canonicalDecisionPrefix = `${canonicalRoot}/adr/`;
+  const canonicalDecisionPrefix = `${canonicalDirectory(config, "adr")}/`;
   const legacyDecisionPrefix = `${config.memory.corpus_dir.replace(/\\/g, "/")}/decisions/`;
   const decisionHits = retrievedHits
-    .filter((hit) => hit.path.startsWith(canonicalDecisionPrefix) || hit.path.startsWith(legacyDecisionPrefix))
+    .filter((hit) =>
+      hit.originType === "document" &&
+      hit.docType === "adr" &&
+      (hit.path.startsWith(canonicalDecisionPrefix) || hit.path.startsWith(legacyDecisionPrefix)) &&
+      !/^(readme|index|template)\.mdx?$/i.test(path.basename(hit.path)) &&
+      /^(decision|결정|의사결정)$/i.test(hit.sectionTitle.trim()),
+    )
     .map(hitToDecision);
-  const recallArtifactDecisions = retrievedHits
-    .filter((hit) => hit.originType === "artifact" && hit.artifactId)
-    .map((hit) => ({
-      id: hit.artifactId ?? hit.chunkId,
-      title: hit.sectionTitle,
-      summary: compactText(hit.text),
-    }));
-
   const openLoops = working?.openLoops ?? [];
-  const relatedDecisions = uniqueBy([...(working?.decisions ?? []), ...decisionHits, ...recallArtifactDecisions], (item) => item.id);
+  const relatedDecisions = uniqueBy([...(working?.decisions ?? []), ...decisionHits], (item) => item.id);
   const packet: RecallPacket = {
     goal: sanitizedGoal.text,
+    summary: working?.summary ?? null,
     constraints: uniqueBy(working?.constraints ?? [], (item) => item),
     openLoops,
     relatedDecisions,
@@ -806,159 +831,96 @@ ${tasks.map((item) => `- ${item}`).join("\n")}
 `;
 };
 
-const renderPbdDoc = (candidate: Extract<PromotionCandidate, { kind: "constraint" | "feedback" | "failure" | "insight" }>, promotedAt: string, sourceSessionId?: string | null): string => {
-  const notes = candidate.details && candidate.details.length > 0 ? candidate.details.map((item) => `- ${item}`).join("\n") : `- ${candidate.summary}`;
-  return `---
-type: pbd
-source_session: "${quoteFrontmatter(sourceSessionId ?? "")}"
-promoted_at: "${promotedAt}"
----
-# PBD: ${candidate.title}
-
-## Implementation Scope
-${candidate.summary}
-
-## Phase Topology
-## [B1] ${candidate.kind}
-- ${candidate.title}
-
-## Binding Map
-${notes}
-
-## Interaction Paths
-- Promoted from session artifact
-
-## Failure and Drift Points
-- Review source session before changing this guidance.
-
-## Observability Notes
-- source_session: ${sourceSessionId ?? "none"}
-`;
-};
-
-const renderPromotionDocument = (candidate: PromotionCandidate, promotedAt: string, sourceSessionId?: string | null): string => {
-  if (candidate.kind === "decision") return renderDecisionDoc(candidate, promotedAt, sourceSessionId);
-  if (candidate.kind === "glossary") return renderGlossaryDoc(candidate, promotedAt, sourceSessionId);
-  if (candidate.kind === "plan") return renderPlanDoc(candidate, promotedAt, sourceSessionId);
-  if (candidate.kind === "constraint" || candidate.kind === "feedback" || candidate.kind === "failure" || candidate.kind === "insight") {
-    return renderPbdDoc(candidate, promotedAt, sourceSessionId);
-  }
-  throw new Error(`지원하지 않는 promotion candidate kind 입니다: ${String((candidate as { kind?: unknown }).kind)}`);
-};
-
-const promotionCandidateFromArtifact = (artifact: Awaited<ReturnType<typeof loadArtifactRecord>>): PromotionCandidate | null => {
-  if (!artifact || artifact.artifactScope !== "session" || artifact.status !== "reviewed") return null;
-  if (artifact.kind === "feedback" || artifact.kind === "constraint" || artifact.kind === "failure" || artifact.kind === "insight") {
-    return {
-      kind: artifact.kind,
-      title: artifact.title,
-      summary: artifact.summary,
-      details: artifact.evidenceRefs.map((entry) => entry.excerpt),
-    };
-  }
-  return null;
-};
-
-export const promoteMemory = async (cwd: string, input: PromotionBatchInput, dryRun = false): Promise<MemoryPromoteResult> => {
-  await ensureRagitStructure(cwd);
-  const config = await loadConfig(cwd);
+export const promoteMemory = async (cwd: string, payload: PromotionBatchInput, dryRun = false): Promise<MemoryPromoteResult> => {
+  const input = normalizePromotionBatchInput(payload);
+  const config = await memoryConfig(cwd);
   assertKnowledgeWriteSecurity(config, "memory.promote", dryRun);
-  const paths = resolveMemoryPaths(cwd, config);
-  await ensureMemoryLayout(paths, { includeCorpus: false });
-
   const promotedAt = new Date().toISOString();
-  const plannedFiles: string[] = [];
-  const createdFiles: string[] = [];
-  const admission = createAdmissionSummary(config.security.admission_mode);
-  const candidates: PromotionCandidate[] = [...input.promotionCandidates];
-  for (const artifactRef of input.artifactRefs ?? []) {
-    const artifact = await loadArtifactRecord(cwd, artifactRef);
-    const candidate = promotionCandidateFromArtifact(artifact);
-    if (candidate) {
-      candidates.push(candidate);
-    }
+  const reserved = new Set<string>();
+  const plans: Array<{
+    document: Awaited<ReturnType<typeof planCanonicalDoc>>;
+    summary: ReturnType<typeof sanitizeStructuredValue>["summary"];
+    previewBySource: Record<string, string>;
+  }> = [];
+  let admission = createAdmissionSummary(config.security.admission_mode);
+  const warnings: string[] = [];
+  const references: string[] = [];
+  for (const id of new Set(input.artifactRefs)) {
+    const artifact = /^[a-zA-Z0-9_-]+$/.test(id) ? await loadArtifactRecord(cwd, id) : null;
+    if (artifact?.artifactId === id && artifact.artifactScope === "session" && artifact.status === "reviewed") references.push(id);
+    else warnings.push("검토된 세션 기록을 찾을 수 없어 해당 참조를 제외했습니다.");
   }
-  for (const candidate of candidates) {
-    const targetDoc = renderPromotionDocument(candidate, promotedAt, input.sourceSessionId);
+  if (references.length) {
+    warnings.push("검토한 기록은 출처로만 연결합니다. PBD가 필요한 경우 doc create로 구조와 결속 관계를 작성하세요.");
+  }
+  for (const candidate of input.promotionCandidates) {
+    let docType: "adr" | "glossary" | "plan";
+    let targetDoc: string;
+    switch (candidate.kind) {
+      case "decision":
+        docType = "adr";
+        targetDoc = renderDecisionDoc(candidate, promotedAt, input.sourceSessionId);
+        break;
+      case "glossary":
+        docType = "glossary";
+        targetDoc = renderGlossaryDoc(candidate, promotedAt, input.sourceSessionId);
+        break;
+      case "plan":
+        docType = "plan";
+        targetDoc = renderPlanDoc(candidate, promotedAt, input.sourceSessionId);
+        break;
+      default:
+        warnings.push(`${candidate.kind} 기록의 승격을 보류했습니다. PBD 자동 생성 없이 결정·용어·계획으로 정리한 뒤 승격하세요.`);
+        continue;
+    }
     const admittedDoc = evaluateAdmissionStructuredValue(
       { content: targetDoc },
       "memory.promote",
-      `memory.promote:${candidate.title}`,
+      `memory.promote:${sanitizeKnowledgeText(candidate.title, "memory.promote", "title").text}`,
       "memory.promote",
       config.security.admission_mode,
     );
     const sanitizedDoc = sanitizeStructuredValue(admittedDoc.value, "memory.promote");
-    const mergedAdmission = mergeAdmissionSummaries(admission, admittedDoc.admission);
-    admission.allowed = mergedAdmission.allowed;
-    admission.quarantined = mergedAdmission.quarantined;
-    admission.blocked = mergedAdmission.blocked;
-    admission.items = mergedAdmission.items;
+    admission = mergeAdmissionSummaries(admission, admittedDoc.admission);
     if (config.security.admission_mode === "enforce" && admittedDoc.admission.blocked > 0) {
-      throw new Error(`admission control이 memory promote 문서를 차단했습니다: ${candidate.title}`);
+      throw new Error(`admission control이 memory promote 문서를 차단했습니다: ${candidate.kind}`);
     }
-    const docType =
-      candidate.kind === "decision"
-        ? "adr"
-        : candidate.kind === "glossary"
-          ? "glossary"
-          : candidate.kind === "plan"
-            ? "plan"
-            : "pbd";
-    const created = await createDoc(
-      cwd,
-      {
-        docType,
-        title: candidate.title,
-        content: sanitizedDoc.value.content,
-      },
-      dryRun,
-    );
-    plannedFiles.push(created.path);
-    if (!dryRun) {
-      createdFiles.push(created.path);
+    const document = await planCanonicalDoc(cwd, config, {
+      docType,
+      title: sanitizeKnowledgeText(candidate.title, "memory.promote", "title").text,
+      content: sanitizedDoc.value.content,
+    }, reserved);
+    plans.push({ document, summary: sanitizedDoc.summary, previewBySource: sanitizedDoc.previewBySource });
+  }
+
+  const sourceHeadSha = input.sourceHeadSha ?? await safeHeadSha(cwd);
+  const plannedFiles = plans.map(({ document }) => document.repoPath);
+  const result: MemoryPromoteResult = {
+    createdFiles: [], plannedFiles, sourceHeadSha, dryRun, ingested: false, admission, warnings,
+  };
+  if (!plans.length && !warnings.length) warnings.push("promotionCandidates가 비어 있어 생성된 문서가 없습니다.");
+  if (dryRun || !plans.length) return result;
+
+  await withMemoryWrite(cwd, "memory-promote", async (write) => {
+    for (const { document } of plans) {
+      await write.create(document.target, document.content);
+    }
+    await reconcileDocs(cwd, { config, ensureStructure: false, writeIndex: write.replace });
+    for (const { document, summary, previewBySource } of plans) {
       await persistQuarantineSummary(cwd, config, {
         surface: "memory.promote",
-        sourceRef: created.path,
-        summary: sanitizedDoc.summary,
-        previewBySource: sanitizedDoc.previewBySource,
+        sourceRef: document.repoPath,
+        summary,
+        previewBySource,
         operation: "memory.promote",
         recordedAt: promotedAt,
       });
     }
-  }
-
-  const currentHeadSha = await safeHeadSha(cwd);
-  const sourceHeadSha = input.sourceHeadSha ?? currentHeadSha;
-  const warnings: string[] = [];
-
-  if (plannedFiles.length === 0) {
-    warnings.push("promotionCandidates가 비어 있어 생성된 문서가 없습니다.");
-  }
-  const ingested = false;
-  if (!dryRun && createdFiles.length > 0) {
-    warnings.push(
-      "생성된 promotion 문서를 commit한 뒤 첫 snapshot은 ragit ingest --all, 이후에는 지원되는 증분 ingest 명령을 실행하세요.",
-    );
-  }
-
-  if (!dryRun) {
     await appendAdmissionRecord(cwd, admission, promotedAt);
     await appendMemoryAdmissionEvent(
-      cwd,
-      "memory promote",
-      admission,
-      promotedAt,
-      sourceHeadSha,
-      input.sourceSessionId ?? null,
-      plannedFiles,
-      "memory.promote",
+      cwd, "memory promote", admission, promotedAt, sourceHeadSha,
+      input.sourceSessionId ?? null, plannedFiles, "memory.promote",
     );
-  }
-  if (!dryRun && (plannedFiles.length > 0 || createdFiles.length > 0)) {
-    await reconcileDocs(cwd, { dryRun: false, config, ensureStructure: false });
-  }
-
-  if (!dryRun && createdFiles.length > 0) {
     await appendLedgerEvent(cwd, {
       eventType: "memory.promote",
       recordedAt: promotedAt,
@@ -966,29 +928,21 @@ export const promoteMemory = async (cwd: string, input: PromotionBatchInput, dry
       episodeId: null,
       sessionId: input.sourceSessionId ?? null,
       sourceHeadSha,
-      summary: `Promoted ${createdFiles.length} memory document${createdFiles.length === 1 ? "" : "s"}`,
-      artifactIds: input.artifactRefs ?? [],
-      relatedPaths: createdFiles,
+      summary: `Promoted ${plannedFiles.length} memory document${plannedFiles.length === 1 ? "" : "s"}`,
+      artifactIds: references,
+      relatedPaths: plannedFiles,
       provenance: {
         actor: "assistant",
         producer: "ragit",
         producerVersion: RAGIT_VERSION,
         operation: "memory.promote",
-        inputRefs: input.artifactRefs ?? [],
-        outputRefs: createdFiles,
+        inputRefs: references,
+        outputRefs: plannedFiles,
         evidenceRefs: [],
-        contentHash: stableId(sourceHeadSha ?? "none", promotedAt, ...createdFiles, ...(input.artifactRefs ?? [])),
+        contentHash: stableId(sourceHeadSha ?? "none", promotedAt, ...plannedFiles, ...references),
       },
     });
-  }
-
-  return {
-    createdFiles,
-    plannedFiles,
-    sourceHeadSha,
-    ingested,
-    dryRun,
-    admission,
-    warnings,
-  };
+  });
+  warnings.push("생성한 문서를 검토하고 git commit 후 ragit ingest --all 또는 증분 ingest를 실행하세요.");
+  return { ...result, createdFiles: [...plannedFiles] };
 };

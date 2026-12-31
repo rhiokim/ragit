@@ -106,7 +106,7 @@ ragit memory promote --input promote.json --format json
 두 메모리 표면을 혼동하지 마십시오.
 
 - `.ragit/memory/**`는 working state와 session history를 위한 control plane입니다.
-- `docs/memory/**`는 ingest와 snapshot retrieval에 참여하는 searchable corpus입니다.
+- `docs/**`는 ingest와 snapshot retrieval에 참여하는 searchable corpus입니다.
 
 즉, 에이전트는 현재 작업을 다룰 때 `memory wrap`과 `memory recall`을 사용하고, 충분히 안정화된 지식만 `memory promote`로 searchable project memory로 승격해야 합니다.
 

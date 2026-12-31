@@ -6,7 +6,7 @@ import { resolveRagitPaths } from "./project.js";
 
 export const STORE_WRITE_LOCK_SCHEMA_VERSION = 1;
 
-export type StoreWriteCommand = "ingest" | "ingest-recover" | "store-rebuild" | "migrate-embeddings" | "migrate-from-sqlite-vss" | "migrate-from-json-store" | "security-purge-store";
+export type StoreWriteCommand = "memory-wrap" | "memory-promote" | "ingest" | "ingest-recover" | "store-rebuild" | "migrate-embeddings" | "migrate-from-sqlite-vss" | "migrate-from-json-store" | "security-purge-store";
 
 export interface StoreWriteLockOwner {
   schemaVersion: number;
@@ -40,6 +40,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 const isStoreWriteCommand = (value: unknown): value is StoreWriteCommand =>
+  value === "memory-wrap" ||
+  value === "memory-promote" ||
   value === "ingest" ||
   value === "ingest-recover" ||
   value === "store-rebuild" ||

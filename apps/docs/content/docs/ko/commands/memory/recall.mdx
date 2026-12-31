@@ -40,7 +40,8 @@ pnpm ragit memory recall <goal> \
 ## 입력/출력 계약
 
 - 입력은 positional 인자만 사용합니다.
-- JSON 출력에는 `goal`, `constraints`, `openLoops`, `relatedDecisions`, `retrievedHits`, `nextActions`, `latestSessionId`, `sourceHeadSha`, `snapshotSha`, `snapshot`, `createdAt`, `warnings`가 포함됩니다.
+- JSON 출력에는 `goal`, `summary`, `constraints`, `openLoops`, `relatedDecisions`, `retrievedHits`, `nextActions`, `latestSessionId`, `sourceHeadSha`, `snapshotSha`, `snapshot`, `createdAt`, `warnings`가 포함됩니다.
+- `summary`는 선택된 작업의 진행 요약이며 일치하는 작업이 없으면 `null`입니다. `relatedDecisions`에는 명시적으로 저장한 결정과 ADR의 결정 섹션만 들어갑니다. 피드백과 실패 기록은 `retrievedHits`에서 종류(`artifactKind`)와 검토 상태(`artifactStatus`)를 확인할 수 있습니다.
 - `snapshot`은 시도한 ref, 확인 가능한 resolved SHA, selection mode, status, branch, detached state, dirty-worktree state를 보고합니다.
 - `retrievedHits`에는 snapshot hit와 artifact-origin hit가 함께 들어올 수 있지만, 여전히 전체 이력을 재생하지 않고 선택된 packet만 반환합니다.
 - `--view minimal`은 에이전트 재개 흐름의 기본값으로 가장 적합합니다.

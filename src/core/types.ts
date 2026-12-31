@@ -658,6 +658,7 @@ export interface RetrievalScoreBreakdown {
 
 export interface RetrievalHit {
   chunkId: string;
+  docType?: DocType;
   path: string;
   sectionTitle: string;
   scoreVector: number;
@@ -670,6 +671,7 @@ export interface RetrievalHit {
   originType?: "document" | "artifact";
   artifactId?: string | null;
   artifactKind?: ArtifactKind | null;
+  artifactStatus?: ArtifactStatus;
   authority?: ArtifactAuthority | null;
   confidence?: number | null;
 }

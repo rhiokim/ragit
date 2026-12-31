@@ -51,7 +51,7 @@ export interface PlanPromotionCandidate extends PromotionCandidateBase {
   workBreakdown?: string[];
 }
 
-export interface PbdPromotionCandidate extends PromotionCandidateBase {
+export interface ObservationCandidate extends PromotionCandidateBase {
   kind: "constraint" | "feedback" | "failure" | "insight";
   details?: string[];
 }
@@ -60,7 +60,7 @@ export type PromotionCandidate =
   | DecisionPromotionCandidate
   | GlossaryPromotionCandidate
   | PlanPromotionCandidate
-  | PbdPromotionCandidate;
+  | ObservationCandidate;
 
 export interface MemoryEpisodeRef {
   id: string;
@@ -118,6 +118,7 @@ export interface OpenLoopRegistry {
 
 export interface RecallPacket {
   goal: string;
+  summary: string | null;
   constraints: string[];
   openLoops: MemoryOpenLoop[];
   relatedDecisions: MemoryDecision[];

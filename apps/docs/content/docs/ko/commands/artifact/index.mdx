@@ -6,7 +6,7 @@ description: captured artifact를 durable promotion 전에 검토합니다
 `artifact` 명령군은 captured session/harness artifact의 lifecycle transition을 담당합니다.
 
 <MermaidDiagram
-  caption="artifact는 먼저 로컬 captured 상태로 들어오고, review를 통과한 뒤에만 durable docs로 승격됩니다."
+  caption="검토된 세션 기록은 승격 문서의 출처로 연결되며 검토 상태를 유지합니다."
   chart={`
 stateDiagram-v2
   [*] --> captured
@@ -14,7 +14,8 @@ stateDiagram-v2
   captured --> superseded: artifact review
   captured --> retracted: artifact review
   captured --> archived: artifact review
-  reviewed --> promoted: memory promote / harness promote
+  reviewed --> reviewed: memory promote (session reference)
+  reviewed --> promoted: harness promote
   reviewed --> superseded: artifact review
   reviewed --> retracted: artifact review
   reviewed --> archived: artifact review

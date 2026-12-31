@@ -40,7 +40,8 @@ pnpm ragit memory recall <goal> \
 ## Input And Output Contract
 
 - Input is positional only.
-- JSON output includes `goal`, `constraints`, `openLoops`, `relatedDecisions`, `retrievedHits`, `nextActions`, `latestSessionId`, `sourceHeadSha`, `snapshotSha`, `snapshot`, `createdAt`, and `warnings`.
+- JSON output includes `goal`, `summary`, `constraints`, `openLoops`, `relatedDecisions`, `retrievedHits`, `nextActions`, `latestSessionId`, `sourceHeadSha`, `snapshotSha`, `snapshot`, `createdAt`, and `warnings`.
+- `summary` gives the selected progress or `null` without matching work. `relatedDecisions` contains explicit working decisions and retrieved ADR decision sections. For feedback and failures, inspect `artifactKind` and `artifactStatus` in `retrievedHits`.
 - `snapshot` reports the attempted ref, resolved SHA when known, selection mode, status, branch, detached state, and dirty-worktree state.
 - `retrievedHits` can contain both snapshot hits and artifact-origin hits, but the packet still remains selective rather than replaying raw history.
 - `--view minimal` is the best default for agent resumes.

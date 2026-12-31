@@ -106,7 +106,7 @@ For `ingest --dry-run`, inspect `dirtyCandidates` and `wouldFail` before apply. 
 Do not confuse the two memory surfaces:
 
 - `.ragit/memory/**` is the control plane for working state and session history.
-- `docs/memory/**` is the searchable corpus that participates in ingest and snapshot retrieval.
+- `docs/**` is the searchable corpus that participates in ingest and snapshot retrieval.
 
 That means agents should use `memory wrap` and `memory recall` to manage active work, and `memory promote` only when knowledge is stable enough to become searchable project memory.
 

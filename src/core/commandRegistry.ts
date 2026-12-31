@@ -783,7 +783,7 @@ const COMMAND_SPECS: CommandDescribeSpec[] = [
   },
   {
     path: "memory wrap",
-    description: "세션 상태를 working memory에 기록합니다.",
+    description: "목표, 요약과 네 가지 필수 배열(constraints, decisions, openLoops, nextActions)을 세션과 작업 기억에 저장합니다.",
     group: "memory",
     docSlug: "commands/memory/wrap",
     relatedCommands: ["memory recall", "memory promote", "context pack"],
@@ -813,7 +813,7 @@ const COMMAND_SPECS: CommandDescribeSpec[] = [
     mutating: false,
     supportsDryRun: false,
     supportsRawJsonInput: false,
-    outputSchemaSummary: ["goal", "snapshot", "constraints", "openLoops", "relatedDecisions", "retrievedHits", "nextActions", "redactionSummary"],
+    outputSchemaSummary: ["goal", "summary", "snapshot", "constraints", "openLoops", "relatedDecisions", "retrievedHits", "nextActions", "redactionSummary"],
     arguments: [{ name: "goal", type: "string", required: true, description: "복원할 목표" }],
     options: [
       { name: "--view", type: "enum", description: "출력 축소 수준", enum: ["minimal", "default", "full"], defaultValue: "default" },
@@ -826,7 +826,7 @@ const COMMAND_SPECS: CommandDescribeSpec[] = [
   },
   {
     path: "memory promote",
-    description: "promotion candidate를 표준 문서 타입(canonical docs/{type}/)으로 승격합니다.",
+    description: "decision, glossary, plan을 기본 docs/adr, docs/glossary, docs/plan 경로에 저장합니다. 관찰과 피드백은 승격을 보류합니다.",
     group: "memory",
     docSlug: "commands/memory/promote",
     relatedCommands: ["memory wrap", "memory recall", "ingest"],
