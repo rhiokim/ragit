@@ -20,6 +20,7 @@ const createDependencies = (): McpReadDependencies => ({
   status: vi.fn(async () => ({ data: { kind: "status" }, warnings: [] })),
   query: vi.fn(async () => ({ data: { kind: "query" }, warnings: ["query warning"] })),
   contextPack: vi.fn(async () => ({ data: { kind: "context" }, warnings: ["context warning"] })),
+  memoryRecall: vi.fn(async () => ({ data: { kind: "recall" }, warnings: [] })),
 });
 
 const connectClient = async (dependencies: McpReadDependencies) => {
@@ -54,7 +55,7 @@ afterEach(async () => {
 });
 
 describe("read-only MCP server contract", () => {
-  it("lists exactly three strict, bounded, read-only tools", async () => {
+  it("lists four strict, bounded, read-only tools", async () => {
     const client = await connectClient(createDependencies());
 
     const listed = await client.listTools();
@@ -63,6 +64,7 @@ describe("read-only MCP server contract", () => {
       "ragit_status",
       "ragit_query",
       "ragit_context_pack",
+      "ragit_memory_recall",
     ]);
     for (const tool of listed.tools) {
       expect(tool.inputSchema.type).toBe("object");
@@ -103,6 +105,10 @@ describe("read-only MCP server contract", () => {
       name: "ragit_context_pack",
       arguments: { goal: "restore auth", budget: 120, view: "full" },
     }));
+    const recall = parsedEnvelope(await client.callTool({
+      name: "ragit_memory_recall",
+      arguments: { goal: "restore auth", sessionId: "saved-session", budget: 120, view: "minimal" },
+    }));
 
     expect(status).toMatchObject({ ok: true, tool: "ragit_status", cwd: FIXED_CWD, data: { kind: "status" } });
     expect(query).toMatchObject({
@@ -119,6 +125,12 @@ describe("read-only MCP server contract", () => {
       data: { kind: "context" },
       warnings: ["context warning"],
     });
+    expect(recall).toMatchObject({ ok: true, tool: "ragit_memory_recall", cwd: FIXED_CWD, data: { kind: "recall" } });
+    expect(dependencies.memoryRecall).toHaveBeenCalledWith(
+      FIXED_CWD,
+      { goal: "restore auth", sessionId: "saved-session", budget: 120 },
+      { view: "minimal", executionPolicy: READ_ONLY_RETRIEVAL_POLICY },
+    );
     expect(dependencies.status).toHaveBeenCalledWith(FIXED_CWD, {
       preserveRepositoryBytes: true,
     });
@@ -247,6 +259,10 @@ describe("read-only MCP server contract", () => {
       .map(async (name) => readFile(path.join(root, name), "utf8"));
     const combined = (await Promise.all(source)).join("\n");
 
-    expect(combined).not.toMatch(/(?:commandRegistry|cli\.js|ingest|repair|memory|artifact|migrate|hooks|security-purge)/);
+    // Inspect module specifiers so a read tool's name does not look like a write import.
+    const imports = [...combined.matchAll(/(?:\bfrom\s+|\bimport\s*(?:\(\s*)?)["']([^"']+)["']/g)];
+    for (const [, module] of imports) {
+      expect(path.basename(module)).not.toMatch(/^(?:commandRegistry|cli|ingest|repair|memory|artifact|migrate|hooks|security-purge)(?:s|-[^.]+)?\.js$/);
+    }
   });
 });

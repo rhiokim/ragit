@@ -4,10 +4,12 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { sessionMaterialize } from "../src/core/artifacts.js";
 import { defaultConfig, loadConfig, writeConfig } from "../src/core/config.js";
 import { packContext } from "../src/core/context.js";
 import { embedText, EmbeddingCacheMissError, resolveEmbeddingProfile } from "../src/core/embedding.js";
 import { runIngest } from "../src/core/ingest.js";
+import { recallMemory, runMemoryWrap } from "../src/core/memory.js";
 import { ensureRagitStructure } from "../src/core/project.js";
 import { READ_ONLY_RETRIEVAL_POLICY, searchKnowledge } from "../src/core/retrieval.js";
 
@@ -139,6 +141,39 @@ describe("read-only retrieval execution policy", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(await snapshotTree(cwd)).toEqual(before);
   });
+
+  it("P2 preserves handoff state on remote query and evidence cache misses without calling the provider", async () => {
+    const fetchSpy = installOpenAiFetch();
+    const cwd = await createIndexedRepository("ragit-recall-readonly-", "openai");
+    const goal = "restore checkout";
+    const createdAt = "2026-10-01T01:00:00Z";
+    const session = await sessionMaterialize(cwd, { goal, createdAt, turns: [],
+      toolTraces: [{ traceId: "t1", title: "Checkout failed", command: "test", error: "Error: checkout failed", createdAt }] });
+    const wrap = await runMemoryWrap(cwd, { goal, summary: "Adapter ready", constraints: [], decisions: [],
+      openLoops: [], nextActions: ["Run checkout tests"], promotionCandidates: [], artifactRefs: session.artifactIds });
+    const options = { sessionId: wrap.sessionId, executionPolicy: READ_ONLY_RETRIEVAL_POLICY };
+
+    fetchSpy.mockClear();
+    const before = await snapshotTree(cwd);
+    const { packet } = await recallMemory(cwd, goal, options);
+    expect(packet).toMatchObject({ summary: "Adapter ready", snapshotSha: null, snapshot: { status: "unavailable" } });
+    expect(packet.warnings.join(" ")).toMatch(/cache/i);
+    expect(packet.retrievedHits).toEqual([expect.objectContaining({ artifactId: session.artifactIds[0] })]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(await snapshotTree(cwd)).toEqual(before);
+
+    await embedText(goal, resolveEmbeddingProfile(await loadConfig(cwd)), { cwd });
+    fetchSpy.mockClear();
+    const cached = await snapshotTree(cwd);
+    const indexed = (await recallMemory(cwd, goal, options)).packet;
+    expect(indexed.snapshotSha).toBe(git(cwd, ["rev-parse", "HEAD"]));
+    expect(indexed.retrievedHits).toEqual(expect.arrayContaining([
+      expect.objectContaining({ artifactId: session.artifactIds[0], scoreBreakdown: expect.objectContaining({ mode: "keyword" }) }),
+      expect.objectContaining({ originType: "document" }),
+    ]));
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(await snapshotTree(cwd)).toEqual(cached);
+  }, 30_000);
 
   it("computes an uncached local query without cache writes", async () => {
     const cwd = await createIndexedRepository("ragit-retrieval-readonly-local-", "local-placeholder");

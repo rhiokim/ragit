@@ -42,17 +42,18 @@ Transport는 stdio 전용입니다. HTTP나 SSE listener, remote transport, 인�
 
 ## 사용 가능한 도구
 
-서버는 정확히 세 도구만 나열합니다.
+서버는 네 가지 도구를 제공합니다.
 
 | Tool | 필수 input | 제한과 선택 input |
 | --- | --- | --- |
 | `ragit_status` | 없음; `{}` 전달 | 추가 필드 없음 |
 | `ragit_query` | `question` | `topK` 1–50; 선택적 `at`, `scope`, `view`, `explain` |
 | `ragit_context_pack` | `goal` | `budget` 1–32,000; 선택적 `at`, `scope`, `view` |
+| `ragit_memory_recall` | `goal` | `budget` 1–32,000, 선택적 `sessionId`, `view` |
 
 `scope`는 `durable`, `session`, `harness`, `evidence`, `all`을 허용합니다. `view`는 `minimal`, `default`, `full`을 허용합니다. Input은 strict합니다. 알 수 없는 필드, 소수 제한값, 빈 필수 문자열, 제어 문자는 구조화된 `MCP_INVALID_INPUT` 오류로 거부됩니다.
 
-Query와 context pack 결과는 CLI의 snapshot selection, masking, citation, view, projection 계약을 재사용합니다. 성공 결과와 실패 모두 동일한 JSON text와 structured content를 포함합니다.
+Query, context pack, memory recall 결과는 CLI의 snapshot selection, masking, citation, view, projection 계약을 재사용합니다. 성공 결과와 실패 모두 동일한 JSON text와 structured content를 포함합니다.
 
 ## Read-only 보장
 
@@ -60,13 +61,13 @@ Query와 context pack 결과는 CLI의 snapshot selection, masking, citation, vi
 
 보장에는 다음 동작이 포함됩니다.
 
-- `ragit_status`는 초기화되지 않은 저장소를 초기화하거나 embedding provider를 호출하지 않습니다.
+- `ragit_status`와 `ragit_memory_recall`은 초기화되지 않은 저장소에 파일을 만들지 않습니다. Status는 임베딩 제공자를 호출하지 않습니다.
 - zvec 0.2.1은 read-only 모드에서도 RocksDB metadata를 회전시킬 수 있으므로 status는 임시 copy-on-write store clone을 검사합니다.
-- Query와 context pack은 격리된 store clone을 열고 canonical zvec store를 변경하지 않습니다.
+- Query, context pack, memory recall은 격리된 store clone을 열고 canonical zvec store를 변경하지 않습니다.
 - Embedding cache entry와 namespace manifest는 읽기만 하며 생성, touch, update하지 않습니다.
 - 서버는 auto-ingest, cache warming, report 쓰기, write path fallback을 수행하지 않습니다.
 
-MCP annotation은 세 도구를 read-only, non-destructive, idempotent, closed-world로 표시합니다. 이 annotation은 runtime과 filesystem test가 강제하는 실제 동작과 같습니다.
+MCP annotation은 네 도구를 read-only, non-destructive, idempotent, closed-world로 표시합니다. 이 annotation은 runtime과 filesystem test가 강제하는 실제 동작과 같습니다.
 
 ## Embedding cache 동작
 
@@ -79,9 +80,13 @@ Cache miss 시 provider 동작은 설정된 provider가 데이터를 머신 밖�
 | OpenAI | 요청한 embedding이 모두 cache되어 있지 않으면 provider 요청 전에 실패. |
 | Non-loopback Ollama | 요청한 embedding이 모두 cache되어 있지 않으면 provider 요청 전에 실패. |
 
-일부만 cache된 remote batch도 전체가 `MCP_REMOTE_EMBEDDING_CACHE_MISS`로 실패합니다. 오류에는 private query text가 포함되지 않습니다. Remote provider 사용이 의도된 경우 MCP 밖에서 동일한 CLI query를 정상 security policy로 실행해 cache를 채운 뒤 MCP 호출을 다시 시도하십시오.
+Query와 context pack은 원격 임베딩 캐시가 부족하면 `MCP_REMOTE_EMBEDDING_CACHE_MISS`를 반환합니다. 오류에는 private query text가 포함되지 않습니다. Remote provider 사용이 의도된 경우 MCP 밖에서 동일한 CLI query를 정상 security policy로 실행해 cache를 채운 뒤 MCP 호출을 다시 시도하십시오.
 
 Loopback Ollama와 local-placeholder miss는 write-free 상태를 유지하므로 같은 uncached input을 이후 호출에서 다시 계산할 수 있습니다.
+
+### 세션 인계 자동화
+
+보내는 에이전트가 `memory wrap`으로 기록한 뒤 목표와 `sessionId`를 전달합니다. 같은 체크아웃을 사용하는 에이전트는 두 값을 `ragit_memory_recall`에 보냅니다. 기록의 목표와 커밋 계보가 맞는 경우 지정한 세션을 받습니다. 원격 쿼리 임베딩 캐시가 없으면 스냅샷을 사용할 수 없다는 경고와 함께 작업 상태를 반환합니다. 연결된 기록의 임베딩 캐시가 없으면 키워드로 검색합니다.
 
 ## 복구
 

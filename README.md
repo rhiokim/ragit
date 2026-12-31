@@ -207,9 +207,9 @@ A representative MCP client configuration is:
 }
 ```
 
-The process exposes exactly `ragit_status`, `ragit_query`, and `ragit_context_pack`. The repository is resolved once at startup; tool inputs cannot switch it. Transport is stdio only, with no HTTP listener, auto-ingest, or write-capable tool.
+The process exposes `ragit_status`, `ragit_query`, `ragit_context_pack`, and `ragit_memory_recall`. The repository is resolved once at startup; tool inputs cannot switch it. Transport is stdio only, with no HTTP listener, auto-ingest, or write-capable tool.
 
-Every tool call preserves repository-owned files, including `.ragit`. Embedding-cache reads are readonly. Local-placeholder and loopback Ollama may compute a missing embedding without caching it; OpenAI and non-loopback Ollama require complete cache hits and otherwise fail before provider execution with `MCP_REMOTE_EMBEDDING_CACHE_MISS`. Populate a remote cache with the equivalent CLI read outside MCP, or use the CLI to run `ragit ingest --all` when the exact snapshot is not indexed.
+Every tool call preserves repository-owned files, including `.ragit`. Local-placeholder and loopback Ollama may compute a missing embedding without caching it. MCP sends no OpenAI or non-loopback Ollama requests on a cache miss. Query and context pack then return `MCP_REMOTE_EMBEDDING_CACHE_MISS`. Memory recall can still return saved work and keyword matches for local evidence, with warnings explaining missing snapshot results.
 
 `ragit-mcp` inherits the same Node.js and native-platform matrix listed above. See the [English](https://rhiokim.github.io/ragit/en/docs/mcp-readonly/) or [Korean](https://rhiokim.github.io/ragit/ko/docs/mcp-readonly/) workflow guide for bounded inputs and recovery behavior.
 
@@ -334,7 +334,7 @@ The default budget is 1,200 whitespace-delimited content units. Recall reserves 
 
 Working decisions and indexed ADRs can declare `supersedes`, `invalidates`, `dependsOn`, `validFrom` and `validUntil`. Use stable IDs to connect decisions. Recall resolves these fields against the selected working state and exact snapshot at the current time. Re-ingest older snapshots with `ragit ingest --all` at their commits to capture ADR metadata.
 
-For an exact handoff in a shared checkout, give the receiving agent the goal and the `sessionId` returned by `memory wrap`. The receiver can use `memory recall <goal> --session-id <id> --format json`, or send the same fields to `memory recall --input -`. A missing session or a goal or commit mismatch produces a structured error. The snapshot evidence still follows the receiver’s HEAD.
+For an exact handoff in a shared checkout, give the receiving agent the goal and the `sessionId` returned by `memory wrap`. The receiver can use `memory recall <goal> --session-id <id> --format json`, send the same fields to `memory recall --input -`, or call `ragit_memory_recall` with `goal`, `sessionId` and an optional `budget`. A missing session or a goal or commit mismatch produces a structured error. The snapshot evidence still follows the receiver’s HEAD.
 
 Run `pnpm benchmark:handoff:verify` to check [handoff accuracy, isolation and context size](benchmarks/handoff/v1/README.md) offline.
 
