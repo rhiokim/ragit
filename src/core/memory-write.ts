@@ -8,7 +8,7 @@ export interface MemoryWrite {
   replace(target: string, content: string): Promise<void>;
 }
 
-const publish = async (target: string, content: string, exclusive: boolean): Promise<void> => {
+const publish = async (target: string, content: Buffer, exclusive: boolean): Promise<void> => {
   const directory = path.dirname(target);
   await mkdir(directory, { recursive: true });
   const staged = path.join(directory, `.ragit-${randomUUID()}.tmp`);
@@ -31,13 +31,15 @@ export const withMemoryWrite = <T>(
 ): Promise<T> => withStoreWriteLock(cwd, { command }, async () => {
   const undo: Array<() => Promise<void>> = [];
   const write = async (target: string, content: string, exclusive: boolean) => {
-    const previous = exclusive ? null : await readFile(target, "utf8").catch((error: NodeJS.ErrnoException) => {
+    const previous = exclusive ? null : await readFile(target).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
       throw error;
     });
-    await publish(target, content, exclusive);
+    const published = Buffer.from(content);
+    await publish(target, published, exclusive);
     undo.push(async () => {
-      if ((await readFile(target, "utf8")) !== content) throw new Error(`복구 중 외부 변경을 감지했습니다: ${target}`);
+      const current = await readFile(target);
+      if (!current.equals(published)) throw new Error(`복구 중 외부 변경을 감지했습니다: ${target}`);
       if (previous === null) await rm(target);
       else await publish(target, previous, false);
     });

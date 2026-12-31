@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it } from "vitest";
 import { listArtifactRecords, reviewArtifacts, sessionMaterialize } from "../src/core/artifacts.js";
 import { defaultConfig, writeConfig } from "../src/core/config.js";
 import { eventLedgerFilePath, readLedgerEvents } from "../src/core/event-ledger.js";
@@ -12,6 +12,7 @@ import {
   normalizePromotionBatchInput, normalizeSessionWrapInput, promoteMemory, recallMemory, runMemoryWrap,
 } from "../src/core/memory.js";
 import type { SessionWrapInput } from "../src/core/memoryTypes.js";
+import { withMemoryWrite } from "../src/core/memory-write.js";
 import { ensureRagitStructure, resolveRagitPaths } from "../src/core/project.js";
 
 const goal = "restore payments";
@@ -138,6 +139,47 @@ describe("memory integrity", () => {
     expect.soft(await files(paths.memorySessionsDir)).toEqual(previous);
     expect.soft((await loadWorkingMemoryState(cwd))?.summary).toBe("before");
     expect(await readLedgerEvents(cwd)).toEqual(events);
+  });
+
+  it.each([
+    { group: "P1-3", command: "memory-wrap", first: "session.json", edited: "current.json" },
+    { group: "P1-4", command: "memory-promote", first: "first.md", edited: "second.md" },
+  ] as const)("$group preserves external edits, reports both failures and continues rollback", async ({
+    command, first, edited,
+  }) => {
+    const firstPath = path.join(cwd, first);
+    const editedPath = path.join(cwd, edited);
+    const failure = new Error("operation failed after publishing");
+    // Both byte sequences decode to U+FFFD. Rollback must compare the bytes on disk.
+    const published = "\uFFFD";
+    const external = Buffer.from([0xff]);
+    if (command === "memory-wrap") await writeFile(editedPath, "previous");
+
+    const error = await withMemoryWrite(cwd, command, async (write) => {
+      await write.create(firstPath, "first");
+      if (command === "memory-wrap") await write.replace(editedPath, published);
+      else await write.create(editedPath, published);
+      await writeFile(editedPath, external);
+      throw failure;
+    }).catch((cause: unknown) => cause);
+
+    expect(await readFile(editedPath)).toEqual(external);
+    assert(error instanceof AggregateError);
+    expect(error.errors[0]).toBe(failure);
+    expect(error.errors[1].message).toContain(editedPath);
+    await expect(readFile(firstPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("P1-3 restores the exact previous bytes when a replacement rolls back", async () => {
+    const target = path.join(cwd, "current.json");
+    const original = Buffer.from([0xff, 0x0a]);
+    await writeFile(target, original);
+    const failure = new Error("abort replacement");
+    await expect(withMemoryWrite(cwd, "memory-wrap", async (write) => {
+      await write.replace(target, "updated");
+      throw failure;
+    })).rejects.toBe(failure);
+    expect(await readFile(target)).toEqual(original);
   });
 
   it("P1-4 rejects a blocked second candidate without creating the first document", async () => {
