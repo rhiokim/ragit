@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { assertAllowedKeys, assertRepoRelativePathArray } from "./cliInput.js";
 import { CliView } from "./cliContract.js";
 import { loadArtifactRecord } from "./artifacts.js";
-import { validateRecallSessionId } from "./commandInputs.js";
+import { normalizeEvidence, type EvidenceBaseline, validateRecallSessionId } from "./commandInputs.js";
 import { loadConfig, loadConfigOrDefault } from "./config.js";
 import { decisionFrontmatter, decisionIdentifier, isDecisionSection, normalizeDecisionPolicy, policyKeys } from "./decision-policy.js";
 import { planCanonicalDoc, reconcileDocs } from "./doc-authority.js";
@@ -503,6 +503,7 @@ export const formatRecallPacket = (packet: RecallPacket, view: CliView = "defaul
     "# ragit memory recall",
     `- goal: ${projected.goal}`,
     `- budget: ${projected.budget.used}/${projected.budget.limit}`,
+    `- evidence_scope: ${projected.evidence.scope}`,
     `- session_integrity: ${projected.sessionIntegrity}`,
     `- latest_session: ${projected.latestSessionId ?? "none"}`,
     `- snapshot_status: ${projected.snapshot.status}`,
@@ -900,12 +901,14 @@ const wrapSession = async (
 export const recallMemory = async (
   cwd: string,
   goal: string,
-  { budget = DEFAULT_RECALL_BUDGET, sessionId, executionPolicy }: {
+  { budget = DEFAULT_RECALL_BUDGET, sessionId, executionPolicy, evidence }: {
+    evidence?: EvidenceBaseline;
     budget?: number;
     sessionId?: string;
     executionPolicy?: RetrievalExecutionPolicy;
   } = {},
 ): Promise<{ packet: RecallPacket; markdown: string; json: string }> => {
+  const baseline = normalizeEvidence(evidence);
   const sanitizedGoal = sanitizeKnowledgeText(goal, "memory.recall", "goal");
   validateRecallBudget(sanitizedGoal.text, budget);
   if (sessionId !== undefined) validateRecallSessionId(sessionId);
@@ -929,7 +932,19 @@ export const recallMemory = async (
   });
   const { warnings, hits: retrievedHits } = search;
   if (!search.recall) throw new Error("Recall 상태를 준비하지 못했습니다.");
-  const { working, decisions } = search.recall;
+  const { working, decisions, scope } = search.recall;
+  const headSha = search.snapshot.resolvedSha;
+  const fingerprint = createHash("sha256").update(JSON.stringify([
+    retrievedHits.map(hit => [hit.citation.id, hit.citation.sourceVersion, hit.artifactStatus, hit.sectionTitle, hit.text]).sort(),
+    decisions.working.map(decision => decision.id).sort(),
+  ])).digest("hex");
+  const changes: RecallPacket["evidence"]["changes"] = [];
+  if (baseline) {
+    if (baseline.headSha !== headSha) changes.push("head");
+    if (baseline.scope !== scope) changes.push("scope");
+    if (baseline.fingerprint !== fingerprint) changes.push("candidates");
+    if (changes.length) warnings.push("재시도 기준과 조회 근거가 달라졌습니다 (" + changes.join(", ") + ").");
+  }
   const decisionHits = retrievedHits.flatMap((hit) => {
     if (hit.originType !== "document" || hit.docType !== "adr" || !isDecisionSection(hit.sectionTitle)) return [];
     const node = decisions.indexed.get(hit.path);
@@ -938,6 +953,7 @@ export const recallMemory = async (
   const openLoops = working?.openLoops ?? [];
   const relatedDecisions = uniqueBy([...decisions.working, ...decisionHits], (item) => item.id);
   const packet: Omit<RecallPacket, "budget"> = {
+    evidence: { scope, headSha, fingerprint, changes },
     sessionIntegrity: !working ? "none" : verifiedId.test(working.latestSessionId ?? "") ? "verified" : "legacy",
     goal: sanitizedGoal.text,
     summary: working?.summary ?? null,
