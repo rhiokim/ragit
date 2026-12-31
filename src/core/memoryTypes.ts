@@ -4,7 +4,14 @@ import type { SnapshotMetadata } from "./snapshot.js";
 
 export type MemoryOpenLoopStatus = "open" | "blocked" | "in_progress" | "closed";
 
+export interface DecisionRef {
+  id: string;
+  path: string;
+  hash: string;
+}
+
 export interface MemoryDecision extends DecisionPolicy {
+  source?: { path: string; hash: string; snapshotSha: string; citation: RetrievalHit["citation"] };
   id: string;
   title: string;
   summary: string;
@@ -83,6 +90,7 @@ export interface SessionWrapInput {
 }
 
 export interface SessionWrapRecord {
+  decisionRefs?: DecisionRef[] | null;
   sessionId: string;
   goal: string;
   summary: string;
@@ -98,6 +106,7 @@ export interface SessionWrapRecord {
 }
 
 export interface WorkingMemoryState {
+  decisionRefs?: DecisionRef[] | null;
   goal: string;
   summary: string;
   constraints: string[];
@@ -118,6 +127,11 @@ export interface OpenLoopRegistry {
 }
 
 export interface RecallPacket {
+  decisionReview: {
+    status: "unchanged" | "changed" | "unavailable" | "none";
+    changed: string[];
+    retired: string[];
+  };
   evidence: import("./commandInputs.js").EvidenceBaseline & { changes: ("head" | "scope" | "candidates")[] };
   sessionIntegrity: "verified" | "legacy" | "none";
   budget: import("./recall-budget.js").RecallBudget;

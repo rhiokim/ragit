@@ -43,7 +43,10 @@ export const budgetRecall = (packet: Omit<RecallPacket, "budget">, limit: number
   const constraints = packet.constraints.filter((value) => take("constraints", value));
   const openLoops = packet.openLoops.filter((value) => take("openLoops", value));
   const nextActions = packet.nextActions.filter((value) => take("nextActions", value));
-  const relatedDecisions = packet.relatedDecisions.filter((value) => take("relatedDecisions", value));
+  const relatedDecisions = packet.relatedDecisions.filter(value => {
+    const { source, ...content } = value;
+    return take("relatedDecisions", content);
+  });
 
   const hitUnits = (hit: RetrievalHit) => countContextTokens(hit.text) + countContextTokens(hit.sectionTitle);
   const select = (hits: RetrievalHit[]) => {

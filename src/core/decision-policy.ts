@@ -67,7 +67,7 @@ export const indexDecision = (attributes: Record<string, string>, source: string
     // The shared scalar parser skips empty keys and takes the last duplicate.
     // A decision must not silently become unbounded under either condition.
     const seen = new Set<string>();
-    const header = source.startsWith("---\n") ? source.slice(4).split("\n---", 1)[0] : "";
+    const header = source.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
     for (const line of header.split(/\r?\n/)) {
       const key = line.match(/^([a-zA-Z]+)\s*:/)?.[1];
       if (!key || !["id", "status", ...policyKeys].includes(key)) continue;
@@ -96,6 +96,7 @@ export const isDecisionSection = (title: string): boolean => /^(decision|결정|
 interface Node extends IndexedDecision {
   id: string;
   path?: string;
+  hash?: string;
   working?: MemoryDecision;
 }
 
@@ -113,7 +114,7 @@ export const resolveDecisions = (
     if (doc.docType !== "adr" || !prefixes.some((prefix) => doc.path.startsWith(prefix)) ||
         /^(readme|index|template)\.mdx?$/i.test(path.basename(doc.path)) ||
         !doc.sections.some((section) => isDecisionSection(section.title))) continue;
-    const node = { ...doc.decision, id: doc.decision?.id ?? doc.path, path: doc.path };
+    const node = { ...doc.decision, id: doc.decision?.id ?? doc.path, path: doc.path, hash: doc.hash };
     indexed.set(doc.path, node);
     if (nodes.has(node.id)) blocked.set(node.id, "duplicate");
     nodes.set(node.id, node);
