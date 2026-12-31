@@ -11,9 +11,9 @@ class GitCommandError extends Error {
   }
 }
 
-const execGitRaw = (cwd: string, args: string[]): Promise<string> =>
+const execGitRaw = (cwd: string, args: string[], env = process.env): Promise<string> =>
   new Promise((resolve, reject) => {
-    execFile("git", args, { cwd, encoding: "utf8" }, (error, stdout, stderr) => {
+    execFile("git", args, { cwd, encoding: "utf8", env }, (error, stdout, stderr) => {
       if (error) {
         reject(
           new GitCommandError(
@@ -27,6 +27,13 @@ const execGitRaw = (cwd: string, args: string[]): Promise<string> =>
       resolve(stdout);
     });
   });
+
+export const readCommittedDocument = async (cwd: string, sha: string, file: string) => {
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) return null;
+  return execGitRaw(cwd, ["cat-file", "blob", sha + ":" + file], {
+    ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1",
+  }).catch(() => null);
+};
 
 const execGit = async (cwd: string, args: string[]): Promise<string> =>
   (await execGitRaw(cwd, args)).trim();

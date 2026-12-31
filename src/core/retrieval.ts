@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { loadRecallArtifacts, pathForArtifact } from "./artifacts.js";
 import type { ReviewIndex } from "./event-ledger.js";
+import { requiredDecisions } from "./handoff-decisions.js";
 import { resolveDecisions } from "./decision-policy.js";
 import type { LinkSummary, WorkingMemoryState } from "./memoryTypes.js";
 import { loadConfig, loadConfigOrDefault } from "./config.js";
@@ -129,7 +130,13 @@ export const READ_ONLY_RETRIEVAL_POLICY: Readonly<RetrievalExecutionPolicy> = {
 };
 
 export interface UnifiedRetrievalResult {
-  recall?: { links?: LinkSummary; scope: "session" | "goal"; working: WorkingMemoryState | null; decisions: ReturnType<typeof resolveDecisions> };
+  recall?: {
+    links?: LinkSummary;
+    scope: "session" | "goal";
+    working: WorkingMemoryState | null;
+    decisions: ReturnType<typeof resolveDecisions>;
+    required?: Awaited<ReturnType<typeof requiredDecisions>>;
+  };
   snapshotSha: string | null;
   snapshot: SnapshotMetadata;
   hits: RetrievalHit[];
@@ -703,6 +710,9 @@ export const runUnifiedRetrieval = async (cwd: string, request: UnifiedRetrieval
       hits.push(...artifactHits);
     }
 
+    if (recall?.working && snapshotSha && selection) {
+      recall.required = await requiredDecisions(retrievalRoot, recall.working, recall.decisions, selection.manifest);
+    }
     const finalizedHits = finalizeHits(hits, topK);
     const sanitizedHits = sanitizeStructuredValue(finalizedHits, "retrieval.hit", "hits");
 

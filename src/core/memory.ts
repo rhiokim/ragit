@@ -10,7 +10,7 @@ import { loadConfig, loadConfigOrDefault } from "./config.js";
 import { decisionFrontmatter, decisionIdentifier, isDecisionSection, normalizeDecisionPolicy, policyKeys } from "./decision-policy.js";
 import { planCanonicalDoc, reconcileDocs } from "./doc-authority.js";
 import { appendLedgerEvent, readWrapEvents, type ReviewIndex } from "./event-ledger.js";
-import { activeRefs, decisionBaseline, reviewDecisions, workingReview } from "./handoff-decisions.js";
+import { activeRefs, decisionBaseline, fallbackDecisionTitle, reviewDecisions, workingReview } from "./handoff-decisions.js";
 import { RagitOperationalError } from "./errors.js";
 import { toRepoPath } from "./identity.js";
 import {
@@ -424,15 +424,6 @@ const compactText = (text: string, max = 200): string => {
   const normalized = normalizeWhitespace(text);
   if (normalized.length <= max) return normalized;
   return `${normalized.slice(0, max)}...`;
-};
-
-const fallbackDecisionTitle = (targetPath: string): string => {
-  const base = path.basename(targetPath, path.extname(targetPath));
-  return base
-    .split(/[-_]/g)
-    .filter(Boolean)
-    .map((segment) => segment.charAt(0).toUpperCase() + segment.slice(1))
-    .join(" ");
 };
 
 const hitToDecision = (hit: RetrievalHit, id: string, hash: string, snapshotSha: string): MemoryDecision => ({
@@ -971,10 +962,11 @@ export const recallMemory = async (
   });
   const { warnings, hits: retrievedHits } = search;
   if (!search.recall) throw new Error("Recall 상태를 준비하지 못했습니다.");
-  const { working, decisions, scope, links } = search.recall;
+  const { working, decisions, scope, links, required } = search.recall;
   const headSha = search.snapshot.resolvedSha;
   const currentRefs = search.snapshotSha ? activeRefs(decisions) : null;
   const decisionReview = reviewDecisions(working, currentRefs, decisions);
+  if (required && required.paths.size !== required.items.length) decisionReview.status = "unavailable";
   if (decisionReview.status === "changed") warnings.push("저장 시점과 적용 가능한 ADR이 달라졌습니다. 다음 행동을 재검토하세요.");
   if (decisionReview.status === "unavailable") warnings.push("ADR 비교 불가. 행동을 재검토하세요.");
   const fingerprint = createHash("sha256").update(JSON.stringify([
@@ -990,13 +982,14 @@ export const recallMemory = async (
     if (changes.length) warnings.push("재시도 기준과 조회 근거가 달라졌습니다 (" + changes.join(", ") + ").");
   }
   const decisionHits = retrievedHits.flatMap((hit) => {
+    if (required?.paths.has(hit.path)) return [];
     if (hit.originType !== "document" || hit.docType !== "adr" || !isDecisionSection(hit.sectionTitle)) return [];
     const node = decisions.indexed.get(hit.path);
     return node?.hash && search.snapshotSha && !decisions.excluded.has(hit.path)
       ? [hitToDecision(hit, node.id, node.hash, search.snapshotSha)] : [];
   });
   const openLoops = working?.openLoops ?? [];
-  const relatedDecisions = uniqueBy([...decisions.working, ...decisionHits], (item) => item.id);
+  const relatedDecisions = uniqueBy([...decisions.working, ...required?.items ?? [], ...decisionHits], (item) => item.id);
   const reasons = workingReview(working, decisions);
   if (working && (working.fallback || baseline?.fallback)) reasons.push("session.fallback");
   for (const state of Object.keys(links ?? {})) {
@@ -1028,7 +1021,7 @@ export const recallMemory = async (
     ...sanitizedPacket.value,
     redactionSummary: mergeRedactionSummaries(sanitizedGoal.summary, search.redactionSummary, sanitizedPacket.summary),
   }, budget, maxBytes, value => Math.max(...(["minimal", "default", "full"] as const)
-    .map(view => projectRecallPacket(value, view).serializedBytes)), working?.linkedDecisionIds);
+    .map(view => projectRecallPacket(value, view).serializedBytes)), working?.linkedDecisionIds ? required?.items.map(d => d.id) : undefined);
   const formatted = formatRecallPacket(finalPacket);
   return {
     packet: finalPacket,

@@ -1,8 +1,17 @@
-import { resolveDecisions } from "./decision-policy.js";
+import { createHash } from "node:crypto";
+import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { detectDocType } from "./docType.js";
+import { readCommittedDocument } from "./git.js";
+import { sanitizeKnowledgeText } from "./security.js";
+import { chunkSections, parseSections } from "./chunk.js";
+import { chunkVersionId, documentIdFromPath, documentVersionId } from "./identity.js";
+import { buildRetrievalCitation } from "./retrieval-explanation.js";
+import { indexDecision, isDecisionSection, resolveDecisions } from "./decision-policy.js";
 import { isRagitOperationalError } from "./errors.js";
 import { loadSnapshotManifestIfExists } from "./manifest.js";
-import type { DecisionRef, RecallPacket, SessionWrapRecord, WorkingMemoryState } from "./memoryTypes.js";
-import type { RagitConfig } from "./types.js";
+import type { DecisionRef, MemoryDecision, RecallPacket, SessionWrapRecord, WorkingMemoryState } from "./memoryTypes.js";
+import type { RagitConfig, SnapshotManifest } from "./types.js";
 
 type Decisions = ReturnType<typeof resolveDecisions>;
 
@@ -104,4 +113,90 @@ export const reviewDecisions = (working: WorkingMemoryState | null, current: Dec
     changed, retired, total: updates.length, relevant,
     omitted: updates.length - changed.length - retired.length,
   };
+};
+
+export const fallbackDecisionTitle = (targetPath: string): string => {
+  const base = path.basename(targetPath, path.extname(targetPath));
+  return base
+    .split(/[-_]/g)
+    .filter(Boolean)
+    .map((segment) => segment.charAt(0).toUpperCase() + segment.slice(1))
+    .join(" ");
+};
+
+// The index skips headings with no direct prose. Preserve such headings
+// (for example "Prohibited actions") and the Markdown nested under them.
+const decisionText = (body: string) => {
+  const lines: string[] = [];
+  let level = 0;
+  let fence = "";
+  for (const line of body.split(/\r?\n/)) {
+    const marker = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (marker.startsWith(fence) && line.trim() === marker) fence = "";
+    }
+    const heading = !fence && line.match(/^(#{1,6})\s+(.+)$/);
+    if (heading && (!level || heading[1].length <= level)) {
+      level = isDecisionSection(heading[2]) ? heading[1].length : 0;
+      if (level && lines.length) lines.push("");
+    } else if (level) lines.push(line);
+  }
+  return lines.join("\n").trim();
+};
+
+// Ranking is only for supplementary hits. A required decision can span many
+// overlapping chunks, so reconstruct it from the indexed sections in order.
+export const requiredDecisions = async (cwd: string, working: WorkingMemoryState, decisions: Decisions, snapshot: SnapshotManifest) => {
+  const roots = new Set(working.decisionIds);
+  for (const item of decisions.working) for (const id of item.dependsOn ?? []) roots.add(id);
+  const byId = new Map([...decisions.indexed.values()].map(node => [node.id, node]));
+  const paths = new Set<string>();
+  for (const id of roots) {
+    const node = byId.get(id);
+    if (!node?.path || decisions.excluded.has(node.path)) continue;
+    paths.add(node.path);
+    for (const dependency of node.dependsOn ?? []) roots.add(dependency);
+  }
+  const items: MemoryDecision[] = [];
+  if (!paths.size) return { paths, items };
+  const durable = snapshot.chunkScopes && new Set(snapshot.chunkScopes.durable);
+  const versions = new Map<string, Set<string>>();
+  for (const chunk of snapshot.chunks) {
+    if (durable && !durable.has(chunk.id)) continue;
+    const ids = versions.get(chunk.documentVersionId) ?? new Set<string>();
+    ids.add(chunk.id);
+    versions.set(chunk.documentVersionId, ids);
+  }
+  for (const doc of snapshot.docs) {
+    if (!paths.has(doc.path)) continue;
+    const ids = versions.get(doc.versionId);
+    if (!ids || doc.id !== documentIdFromPath(doc.path) ||
+        doc.versionId !== documentVersionId(doc.id, doc.commitSha, doc.hash)) continue;
+    // Recheck policy and hierarchy against the receiver commit. A manifest
+    // edit must not be able to drop dependencies or demote an exception.
+    const raw = await readCommittedDocument(cwd, snapshot.commitSha, doc.path);
+    if (raw === null || createHash("sha256").update(raw).digest("hex") !== doc.hash) continue;
+    const masked = sanitizeKnowledgeText(raw, "ingest.document", doc.path);
+    const detected = detectDocType(path.resolve(cwd, doc.path), masked.text, cwd);
+    const policy = indexDecision(detected.frontmatter, masked.text);
+    if (!isDeepStrictEqual(parseSections(detected.body), doc.sections) ||
+        !isDeepStrictEqual(policy, { id: undefined, ...doc.decision })) continue;
+    const summary = decisionText(detected.body);
+    if (!summary) continue;
+    const chunks = chunkSections(doc.sections);
+    const keys = chunks.map((chunk, i) => chunkVersionId(doc.versionId, chunk.sectionId, i, chunk.text));
+    if (keys.length !== ids.size || !keys.every(id => ids.has(id))) continue;
+    const first = chunks.findIndex(chunk => isDecisionSection(chunk.sectionTitle));
+    if (first < 0) continue;
+    const citation = buildRetrievalCitation({ sourceType: "document", sourceId: keys[first],
+      sourceVersion: doc.versionId, sourceSha: doc.commitSha });
+    items.push({
+      id: decisions.indexed.get(doc.path)!.id,
+      title: fallbackDecisionTitle(doc.path),
+      summary,
+      source: { path: doc.path, hash: doc.hash, snapshotSha: snapshot.commitSha, citation },
+    });
+  }
+  return { paths, items };
 };

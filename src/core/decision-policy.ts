@@ -59,7 +59,7 @@ export const decisionFrontmatter = (candidate: DecisionPolicy & { id?: string })
   return lines.length ? lines.join("\n") + "\n" : "";
 };
 
-// Read the already masked frontmatter once at ingest. Recall must never reopen the worktree.
+// Both ingest and handoff verification use masked frontmatter. Recall only reads committed blobs.
 export const indexDecision = (attributes: Record<string, string>, source: string): IndexedDecision => {
   let id: string | undefined;
   try {

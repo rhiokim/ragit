@@ -6,6 +6,7 @@ import { runIngest } from "../src/core/ingest.js";
 import { normalizeSessionWrapInput, recallMemory, runMemoryWrap } from "../src/core/memory.js";
 
 export const goal = "checkout retry";
+export const approval = "Inspect bank ledger. ".repeat(64) + "Manual approval required";
 export const input = (extra: object = {}) => normalizeSessionWrapInput({
   goal, summary: "resume", constraints: [], openLoops: [], decisions: [], nextActions: ["inspect"], ...extra,
 });
@@ -22,11 +23,17 @@ export const deliveryFixture = async () => {
     await runIngest(cwd, { all: true });
     return git("rev-parse", "HEAD");
   };
+  const crowd = async (count = 64) => {
+    await doc("approval", approval);
+    await doc("rule", "Request clearance", "dependsOn: approval\n");
+    for (let i = 0; i < count; i++) await doc("topic-" + i, "checkout retry checkout retry " + i);
+    return index();
+  };
   git("init", "-qb", "main");
   git("config", "user.name", "fixture");
   git("config", "user.email", "test@example.org");
   await mkdir(file("docs/adr"), { recursive: true });
   const wrap = (extra?: object) => runMemoryWrap(cwd, input(extra));
   const recall = async (args?: Parameters<typeof recallMemory>[2]) => (await recallMemory(cwd, goal, args)).packet;
-  return { cwd, file, git, doc, index, wrap, recall };
+  return { cwd, file, git, doc, index, wrap, recall, crowd };
 };
