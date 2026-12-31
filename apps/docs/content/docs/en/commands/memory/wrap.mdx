@@ -41,7 +41,13 @@ pnpm ragit memory wrap --input <path|-> \
   "goal": "finish auth migration",
   "summary": "Refined refresh token boundaries and left one open loop.",
   "constraints": ["Do not break snapshot contracts."],
-  "decisions": ["Keep refresh handling outside manifest mutation."],
+  "decisions": [
+    {
+      "id": "decision-auth-refresh-boundary",
+      "title": "Keep refresh handling outside manifest mutation",
+      "summary": "Separate live token refresh from snapshot writes."
+    }
+  ],
   "openLoops": [
     {
       "id": "auth-refresh",
@@ -57,6 +63,8 @@ pnpm ragit memory wrap --input <path|-> \
 }
 ```
 
+- Supply `constraints`, `decisions`, `openLoops` and `nextActions` as arrays. Use `[]` to clear a field.
+- For retries, reuse the same timestamp with a timezone in `createdAt`. An identical payload on the same source commit returns the existing session and leaves current work intact.
 - JSON output includes `sessionId`, `sessionPath`, `currentPath`, `openLoopsPath`, `sourceHeadSha`, and `dryRun`.
 - `--dry-run` validates payload shape and shows target files without writing them.
 

@@ -6,7 +6,7 @@ description: Review captured artifacts before durable promotion
 The `artifact` family controls lifecycle transitions for captured session and harness artifacts.
 
 <MermaidDiagram
-  caption="Captured artifacts stay local until review, then promote only when they are stable enough to become durable docs."
+  caption="Reviewed session artifacts remain reviewed when cited as sources for promoted documents."
   chart={`
 stateDiagram-v2
   [*] --> captured
@@ -14,7 +14,8 @@ stateDiagram-v2
   captured --> superseded: artifact review
   captured --> retracted: artifact review
   captured --> archived: artifact review
-  reviewed --> promoted: memory promote / harness promote
+  reviewed --> reviewed: memory promote (session reference)
+  reviewed --> promoted: harness promote
   reviewed --> superseded: artifact review
   reviewed --> retracted: artifact review
   reviewed --> archived: artifact review

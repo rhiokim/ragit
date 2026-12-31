@@ -6,7 +6,9 @@ command_path: memory promote
 
 ## 무엇을 하는 명령인가
 
-`memory promote`는 promotion candidate를 받아 `docs/memory/**` 아래 durable doc으로 기록합니다. 새 worktree 파일을 ingest하지 않으며, 이후 검색 가능하게 만들려면 문서를 검토하고 커밋한 뒤 ingest해야 합니다.
+기본 설정에서 `memory promote`는 결정, 용어, 계획을 각각 `docs/adr/`, `docs/glossary/`, `docs/plan/`에 저장합니다. `docs_authority.canonical_root`로 상위 경로를 바꿀 수 있습니다. 생성된 문서를 검토하고 커밋한 뒤 ingest를 실행하세요.
+
+사용자 지정 경로를 검색하려면 해당 경로가 `ingest.include`에 포함되는지도 확인하세요. `memory.corpus_dir`는 기존 결정 문서를 읽는 데 쓰입니다. `memory.auto_ingest_promotions` 설정과 관계없이 승격 후에는 별도로 ingest해야 합니다.
 
 ## 언제 쓰는가 / 언제 쓰지 않는가
 
@@ -40,11 +42,11 @@ pnpm ragit memory promote --input <path|-> \
 {
   "promotionCandidates": [
     {
-      "type": "adr",
+      "kind": "decision",
       "title": "Keep refresh handling outside manifest mutation",
       "summary": "Separates active auth refresh logic from snapshot writes.",
-      "rationale": "Preserves snapshot contract stability.",
-      "nextReviewAt": "2026-06-01"
+      "context": "Auth migration",
+      "decision": "Refresh token logic stays outside manifest writes."
     }
   ]
 }
@@ -60,7 +62,7 @@ pnpm ragit memory promote --input <path|-> \
 
 ```bash
 pnpm ragit memory promote --input promotion-batch.json
-git add docs/memory
+git add -- docs/adr/keep-refresh-handling-outside-manifest-mutation.md
 git commit -m "promote durable memory"
 pnpm ragit ingest --all
 ```
@@ -73,7 +75,7 @@ pnpm ragit memory promote --input promotion-batch.json --dry-run --format json
 
 ## 실패/주의 사항
 
-- promote는 `docs/memory/**`를 깨끗하게 유지하기 위한 의도적 필터입니다. raw scratch note에는 사용하지 마십시오.
+- `feedback`, `constraint`, `failure`, `insight`는 경고와 함께 보류됩니다. 검토된 `artifactRefs`는 승격 근거로만 기록됩니다. PBD가 필요하면 `ragit doc create`로 직접 작성하세요.
 - payload는 유효한 candidate type과 필드를 따라야 합니다.
 - Promote된 문서는 검토·커밋·ingest 이후에만 searchable retrieval에 반영됩니다. 이전 HEAD 아래에 uncommitted worktree content를 인덱싱하면 안 됩니다.
 

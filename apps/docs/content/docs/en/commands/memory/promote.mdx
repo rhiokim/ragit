@@ -6,7 +6,9 @@ command_path: memory promote
 
 ## What It Does
 
-`memory promote` takes promotion candidates and writes durable docs under `docs/memory/**`, such as decisions, glossary entries, or plans. It does not ingest those new worktree files. Review and commit them before a later ingest makes them searchable.
+By default, `memory promote` writes decisions to `docs/adr/`, glossary entries to `docs/glossary/` and plans to `docs/plan/`. Set `docs_authority.canonical_root` to change the root. Review and commit the documents before ingest.
+
+For a custom root, check that `ingest.include` covers it. Recall still reads legacy decisions under `memory.corpus_dir`. Promotion requires a separate ingest regardless of the legacy `memory.auto_ingest_promotions` setting.
 
 ## When To Use / When Not To Use
 
@@ -40,11 +42,11 @@ pnpm ragit memory promote --input <path|-> \
 {
   "promotionCandidates": [
     {
-      "type": "adr",
+      "kind": "decision",
       "title": "Keep refresh handling outside manifest mutation",
       "summary": "Separates active auth refresh logic from snapshot writes.",
-      "rationale": "Preserves snapshot contract stability.",
-      "nextReviewAt": "2026-06-01"
+      "context": "Auth migration",
+      "decision": "Refresh token logic stays outside manifest writes."
     }
   ]
 }
@@ -60,7 +62,7 @@ Human terminal flow:
 
 ```bash
 pnpm ragit memory promote --input promotion-batch.json
-git add docs/memory
+git add -- docs/adr/keep-refresh-handling-outside-manifest-mutation.md
 git commit -m "promote durable memory"
 pnpm ragit ingest --all
 ```
@@ -73,7 +75,7 @@ pnpm ragit memory promote --input promotion-batch.json --dry-run --format json
 
 ## Failures And Cautions
 
-- Promotion is the deliberate filter that keeps `docs/memory/**` clean. Do not use it for raw scratch notes.
+- Promotion defers `feedback`, `constraint`, `failure` and `insight` with warnings. Reviewed `artifactRefs` supply provenance for explicit candidates. Use `ragit doc create` to author a PBD.
 - The payload must use valid promotion candidate types and fields.
 - Promoted docs affect searchable retrieval only after review, commit, and ingest. Do not index their uncommitted worktree contents under the previous HEAD.
 

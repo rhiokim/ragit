@@ -49,7 +49,7 @@ RAGit은 이 질문들에 직접 답하기 위해 메모리를 분리합니다. 
 RAGit이 메모리를 두 곳에 두는 이유는, 프로젝트가 서로 다른 두 종류의 메모리 동작을 필요로 하기 때문입니다.
 
 - `.ragit/memory/**`는 **control plane**입니다. 세션 wrap과 현재 working state를 저장합니다. 이 영역은 작업 재개에는 적합하지만, 일반 검색용 지식 베이스로 쓰기 위한 곳은 아닙니다.
-- `docs/memory/**`는 **searchable corpus**입니다. 승격된 결정, 용어, 계획을 일반 문서처럼 저장하고 ingest와 snapshot 검색에 참여시킵니다.
+- `docs/**`는 **searchable corpus**입니다. 승격된 결정, 용어, 계획을 일반 문서처럼 저장하고 ingest와 snapshot 검색에 참여시킵니다.
 
 이 분리는 신호 대 잡음비를 보호합니다. Working memory는 “지금 무엇이 살아 있는가”에 집중하고, long-term memory는 “나중에도 찾아야 할 것”에 집중합니다.
 
@@ -66,7 +66,7 @@ RAGit이 메모리를 두 곳에 두는 이유는, 프로젝트가 서로 다른
 ### Exact path sketch
 
 ```text
-CONTROL PLANE (.ragit/memory/**)             SEARCHABLE CORPUS (docs/memory/**)
+CONTROL PLANE (.ragit/memory/**)             SEARCHABLE CORPUS (docs/** by default)
 
 session work
    |
@@ -79,7 +79,7 @@ next-session goal
    |
 stable knowledge
    |
-   +--> memory promote --------------------> decisions/ glossary/ plans
+   +--> memory promote --------------------> adr/ glossary/ plan/
                                               |
                                               +--> review + git commit
                                                        |
@@ -108,7 +108,7 @@ Degraded packet은 working memory와 reviewed artifact-derived content만 사용
 
 다음 날 아침에는 모든 메모를 다시 읽고 싶지 않습니다. `memory recall`을 사용하면 현재 working state와 함께, 저장소 안의 관련 결정이나 계획 문서 같은 검색 결과를 묶어서 가져옵니다. 이렇게 만들어진 recall packet이 어디서부터 다시 시작해야 하는지를 알려줍니다.
 
-이후 어떤 규칙이 충분히 안정화되면, 예를 들어 “refresh token 처리는 snapshot mutation 밖에 남겨야 한다” 같은 결론이 생기면 `memory promote`를 사용합니다. 그 규칙은 `docs/memory/**` 아래의 장기기억 문서가 되고, 검토·커밋·ingest 이후부터 일반 프로젝트 지식처럼 다시 검색할 수 있습니다.
+이후 어떤 규칙이 충분히 안정화되면, 예를 들어 “refresh token 처리는 snapshot mutation 밖에 남겨야 한다” 같은 결론이 생기면 `memory promote`를 사용합니다. 그 규칙은 `docs/**` 아래의 장기기억 문서가 되고, 검토·커밋·ingest 이후부터 일반 프로젝트 지식처럼 다시 검색할 수 있습니다.
 
 ## Common Misunderstandings
 

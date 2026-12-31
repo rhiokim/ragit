@@ -464,10 +464,9 @@ The flow below shows how `ragit ingest` turns repository documents and bound art
   cache/
   hooks/
 docs/
-  memory/
-    decisions/
-    glossary/
-    plans/
+  adr/
+  glossary/
+  plan/
 ```
 
 Git tracking policy:
@@ -483,15 +482,12 @@ For a normal product repository, accept the `safe` policy. For a repository that
 
 ## Memory OS MVP
 
-- `memory wrap`: save a session summary into `.ragit/memory/sessions/` and refresh working state in `.ragit/memory/working/`
+- `memory wrap` saves a session in `.ragit/memory/sessions/` and refreshes `.ragit/memory/working/`. Supply `constraints`, `decisions`, `openLoops` and `nextActions` as arrays. Use `[]` to clear a field. For repeatable retries, supply the same `createdAt`, commit and payload.
 - `memory recall` selects one working state for the requested goal. It checks the current state first, then saved sessions from newest to oldest. The source commit must be HEAD or an ancestor. Unbound work can resume before the first commit. A warning identifies an incompatible current state without exposing its contents.
 - Recall adds relevant local artifacts for the same goal and commit history. If the snapshot is unavailable, it reports degraded retrieval and uses keyword matching for artifacts.
-- `memory promote`: crystallize promotion candidates into long-term docs under `docs/memory/**`; review and commit those docs before running ingest
-
-This split is intentional:
-
-- `.ragit/memory/**` is the local control plane for working state and session history; promote durable knowledge into `docs/memory/**` when it should be reviewed and tracked
-- `docs/memory/**` becomes searchable long-term memory only after the promoted docs are reviewed, committed, and included in a later ingest
+- Recall returns the selected progress in `summary`, or `null` without matching work. `relatedDecisions` combines explicit working decisions with retrieved ADR decision sections. Artifacts remain evidence in `retrievedHits`.
+- `memory promote` writes decisions, glossary entries and plans to `docs/adr/`, `docs/glossary/` and `docs/plan/` by default. Set `docs_authority.canonical_root` to change the root. Review `plannedFiles` with `--dry-run`. Observations and artifact references alone produce warnings and no documents.
+- Review and commit the generated documents before ingesting them. Session history in `.ragit/memory/**` stays local.
 
 ## Agent CLI Contract
 

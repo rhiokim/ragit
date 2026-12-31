@@ -71,6 +71,7 @@ export interface DocAuthorityIndex {
 }
 
 export interface DocReconcileOptions {
+  writeIndex?: (target: string, content: string) => Promise<void>;
   dryRun?: boolean;
   config?: RagitConfig;
   ensureStructure?: boolean;
@@ -175,7 +176,7 @@ const normalizeCanonicalRoot = (config: RagitConfig): string => {
   return raw || "docs";
 };
 
-const canonicalDirectory = (config: RagitConfig, docType: KnownDocType): string => `${normalizeCanonicalRoot(config)}/${docType}`;
+export const canonicalDirectory = (config: RagitConfig, docType: KnownDocType): string => `${normalizeCanonicalRoot(config)}/${docType}`;
 
 const canonicalPathForSource = (config: RagitConfig, docType: KnownDocType, sourcePath: string): string => {
   const baseName = path.posix.basename(sourcePath);
@@ -281,25 +282,32 @@ const applyTitleToTemplate = (docType: KnownDocType, title: string, template: st
   return `${renderFrontmatter(merged)}${ensureTrailingNewline(ensuredH1)}`;
 };
 
-const uniqueAbsolutePath = async (initialAbsolutePath: string): Promise<string> => {
+const uniqueAbsolutePath = async (initialAbsolutePath: string, reserved?: ReadonlySet<string>): Promise<string> => {
   const parsed = path.parse(initialAbsolutePath);
   let candidate = initialAbsolutePath;
   let index = 2;
-  while (await fileExists(candidate)) {
+  while (reserved?.has(candidate) || await fileExists(candidate)) {
     candidate = path.join(parsed.dir, `${parsed.name}-${index}${parsed.ext || ".md"}`);
     index += 1;
   }
   return candidate;
 };
 
-const resolveCreateAbsolutePath = async (cwd: string, config: RagitConfig, docType: KnownDocType, title: string, requestedPath?: string): Promise<string> => {
+const resolveCreateAbsolutePath = async (
+  cwd: string,
+  config: RagitConfig,
+  docType: KnownDocType,
+  title: string,
+  requestedPath?: string,
+  reserved?: ReadonlySet<string>,
+): Promise<string> => {
   if (requestedPath) {
     const relative = assertRepoRelativePath(requestedPath, "doc.path");
     return path.resolve(cwd, relative);
   }
   const fileName = `${slugify(title)}.md`;
   const target = path.resolve(cwd, canonicalDirectory(config, docType), fileName);
-  return uniqueAbsolutePath(target);
+  return uniqueAbsolutePath(target, reserved);
 };
 
 const refreshDocumentContent = (docType: KnownDocType, sourcePath: string, source: string): string => {
@@ -388,6 +396,18 @@ export const readDocAuthorityIndex = async (cwd: string): Promise<DocAuthorityIn
   } catch {
     return null;
   }
+};
+
+export const planCanonicalDoc = async (
+  cwd: string,
+  config: RagitConfig,
+  input: Pick<DocCreateInput, "docType" | "title"> & { content: string },
+  reserved: Set<string>,
+) => {
+  const target = await resolveCreateAbsolutePath(cwd, config, input.docType, input.title, undefined, reserved);
+  const repoPath = assertRepoRelativePath(toRepoPath(cwd, target), "doc.path");
+  reserved.add(target);
+  return { target, repoPath, content: refreshDocumentContent(input.docType, repoPath, input.content) };
 };
 
 export const createDoc = async (cwd: string, input: DocCreateInput, dryRun = false): Promise<DocCreateResult> => {
@@ -528,7 +548,9 @@ export const reconcileDocs = async (cwd: string, options: DocReconcileOptions = 
 
   if (!dryRun) {
     await mkdir(paths.docsDir, { recursive: true });
-    await writeFile(paths.docsIndexPath, `${JSON.stringify(index, null, 2)}\n`, "utf8");
+    const content = `${JSON.stringify(index, null, 2)}\n`;
+    if (options.writeIndex) await options.writeIndex(paths.docsIndexPath, content);
+    else await writeFile(paths.docsIndexPath, content, "utf8");
   }
 
   return {

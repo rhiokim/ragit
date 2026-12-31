@@ -65,9 +65,7 @@ RAGit은 AI Agent 프로젝트의 문서와 컨텍스트를 저장소 내부에�
 - `.ragit/store/documents/` (로컬 전용)
 - `.ragit/store/chunks/` (로컬 전용)
 - `.ragit/cache/` (로컬 전용)
-- `docs/memory/decisions/`
-- `docs/memory/glossary/`
-- `docs/memory/plans/`
+- `docs/adr/`, `docs/glossary/`, `docs/plan/` (기본 승격 경로, 검토 및 커밋 후 ingest)
 
 ## 개발/검증
 

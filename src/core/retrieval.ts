@@ -250,6 +250,7 @@ const buildSnapshotHit = (
   });
   return {
     chunkId: chunk.id,
+    docType: artifactEntry ? undefined : chunk.docType,
     path: chunk.path,
     sectionTitle: chunk.sectionTitle,
     scoreVector,
@@ -262,6 +263,7 @@ const buildSnapshotHit = (
     originType: artifactEntry ? "artifact" : "document",
     artifactId: artifactEntry?.artifactId ?? null,
     artifactKind: artifactEntry?.kind ?? null,
+    artifactStatus: artifactEntry?.status,
     authority: chunk.authority ?? (hitScope === "durable" ? "promoted_durable" : null),
     confidence: chunk.confidence ?? null,
   };
@@ -393,6 +395,7 @@ const buildArtifactHits = async (
       originType: "artifact" as const,
       artifactId: candidate.artifact.artifactId,
       artifactKind: candidate.artifact.kind,
+      artifactStatus: candidate.artifact.status,
       authority: candidate.artifact.authority,
       confidence: candidate.artifact.confidence,
     };

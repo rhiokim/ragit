@@ -5,7 +5,7 @@ Use this file to decide when to use `memory recall`, `memory wrap`, and `memory 
 ## Memory Surfaces
 
 - `.ragit/memory/**` is the control plane for working state and session history.
-- `docs/memory/**` is the searchable long-term memory corpus that joins normal ingest and retrieval.
+- Promoted documents default to `docs/adr/`, `docs/glossary/` and `docs/plan/`. Review and commit them before ingest.
 
 Do not treat them as interchangeable.
 
@@ -32,6 +32,8 @@ Use `memory wrap` only when the payload contains a real execution handoff:
 - `openLoops`
 - `nextActions`
 
+Supply all four state arrays. Use `[]` for intentional clearing. Reuse the same explicit `createdAt`, commit and payload for retries.
+
 Do not use `memory wrap` as a transcript dump, scratchpad save, or "just in case" write.
 
 Run `--dry-run` first:
@@ -50,7 +52,7 @@ Current promotion kinds are:
 - `glossary`
 - `plan`
 
-Do not promote speculative notes, temporary debugging observations, or unvalidated ideas.
+Keep observations as evidence. Reviewed artifact references provide provenance for explicit candidates. Neither creates a PBD automatically.
 
 Run `--dry-run` first:
 

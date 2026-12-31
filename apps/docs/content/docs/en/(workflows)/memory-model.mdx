@@ -49,7 +49,7 @@ In the current MVP, RAGit emphasizes the second and third layers. Working memory
 RAGit uses two places because the project needs two different kinds of memory behavior.
 
 - `.ragit/memory/**` is the **control plane**. It stores session wraps and current working state. This area is good for resuming work, but it is not meant to be your general searchable knowledge base.
-- `docs/memory/**` is the **searchable corpus**. It stores promoted decisions, glossary entries, and plans as normal documents that can participate in ingest and snapshot-scoped retrieval.
+- `docs/**` is the **searchable corpus**. It stores promoted decisions, glossary entries, and plans as normal documents that can participate in ingest and snapshot-scoped retrieval.
 
 This split protects signal quality. Working memory stays focused on “what is active now,” while long-term memory stays focused on “what should remain findable later.”
 
@@ -66,7 +66,7 @@ The left lane is about continuity now. The right lane is about knowledge worth f
 ### Exact path sketch
 
 ```text
-CONTROL PLANE (.ragit/memory/**)             SEARCHABLE CORPUS (docs/memory/**)
+CONTROL PLANE (.ragit/memory/**)             SEARCHABLE CORPUS (docs/** by default)
 
 session work
    |
@@ -79,7 +79,7 @@ goal for next session
    |
 stable knowledge
    |
-   +--> memory promote --------------------> decisions/ glossary/ plans
+   +--> memory promote --------------------> adr/ glossary/ plan/
                                               |
                                               +--> review + git commit
                                                        |
@@ -108,7 +108,7 @@ You use `memory wrap` to save the current goal, the rule that snapshot contracts
 
 The next morning, you do not want to reread every note. You use `memory recall`. RAGit pulls the current working state and combines it with relevant retrieved knowledge, such as earlier decisions about auth boundaries or plans stored in the repository. You get a recall packet that tells you where to restart.
 
-Later, once a rule becomes stable, such as “refresh token handling must remain outside snapshot mutation,” you use `memory promote`. That rule becomes a durable document in `docs/memory/**`. After review, commit, and ingest, future sessions can search it like any other project knowledge.
+Later, once a rule becomes stable, such as “refresh token handling must remain outside snapshot mutation,” you use `memory promote`. That rule becomes a durable document in `docs/**`. After review, commit, and ingest, future sessions can search it like any other project knowledge.
 
 ## Common Misunderstandings
 

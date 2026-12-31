@@ -52,17 +52,7 @@ export const runMemoryPromoteCommand = async (
   format: CliFormat,
   dryRun = false,
 ): Promise<void> => {
-  const raw = await readJsonInput(cwd, input, "memory promote");
-  const normalized = normalizePromotionBatchInput(
-    raw && typeof raw === "object" && !Array.isArray(raw)
-      ? {
-          ...(raw as Record<string, unknown>),
-          sourceSessionId:
-            (raw as Record<string, unknown>).sourceSessionId ??
-            (raw as Record<string, unknown>).sessionId,
-        }
-      : raw,
-  );
+  const normalized = normalizePromotionBatchInput(await readJsonInput(cwd, input, "memory promote"));
   const result = await promoteMemory(cwd, normalized, dryRun);
   const envelope = buildCliEnvelope("memory promote", cwd, result, result.warnings);
   const text = [
@@ -70,6 +60,8 @@ export const runMemoryPromoteCommand = async (
     `- dry_run: ${result.dryRun}`,
     `- planned_files: ${result.plannedFiles.length}`,
     `- created_files: ${result.createdFiles.length}`,
+    ...result.plannedFiles.map((file) => `- path: ${file}`),
+    ...result.warnings.map((warning) => `- warning: ${warning}`),
     `- ingested: ${result.ingested}`,
     `- source_head: ${result.sourceHeadSha ?? "none"}`,
     `- admission_mode: ${result.admission.mode}`,
