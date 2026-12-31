@@ -7,14 +7,15 @@ export interface FrontmatterResult {
 }
 
 export const splitFrontmatter = (source: string): FrontmatterResult => {
-  if (!source.startsWith("---\n")) {
+  const start = source.match(/^---\r?\n/)?.[0].length;
+  if (!start) {
     return { attributes: {}, body: source };
   }
-  const end = source.indexOf("\n---", 4);
+  const end = source.indexOf("\n---", start);
   if (end === -1) {
     return { attributes: {}, body: source };
   }
-  const rawFrontmatter = source.slice(4, end).trim();
+  const rawFrontmatter = source.slice(start, end).trim();
   const attributes: Record<string, string> = {};
   for (const line of rawFrontmatter.split(/\r?\n/)) {
     const match = line.match(/^([a-zA-Z0-9_-]+)\s*:\s*(.+)$/);

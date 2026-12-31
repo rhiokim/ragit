@@ -7,12 +7,14 @@ import { CliView } from "./cliContract.js";
 import { loadArtifactRecord } from "./artifacts.js";
 import { normalizeEvidence, type EvidenceBaseline, validateRecallSessionId } from "./commandInputs.js";
 import { loadConfig, loadConfigOrDefault } from "./config.js";
-import { decisionFrontmatter, decisionIdentifier, isDecisionSection, normalizeDecisionPolicy, policyKeys } from "./decision-policy.js";
+import { decisionFrontmatter, decisionIdentifier, isDecisionSection, normalizeDecisionPolicy, policyKeys, resolveDecisions } from "./decision-policy.js";
 import { planCanonicalDoc, reconcileDocs } from "./doc-authority.js";
 import { appendLedgerEvent, readWrapEvents } from "./event-ledger.js";
-import { RagitOperationalError } from "./errors.js";
+import { loadSnapshotManifestIfExists } from "./manifest.js";
+import { isRagitOperationalError, RagitOperationalError } from "./errors.js";
 import { toRepoPath } from "./identity.js";
 import {
+  DecisionRef,
   MemoryDecision,
   MemoryOpenLoop,
   MemoryPromoteResult,
@@ -431,8 +433,42 @@ const fallbackDecisionTitle = (targetPath: string): string => {
     .join(" ");
 };
 
-const hitToDecision = (hit: RetrievalHit, id: string): MemoryDecision => ({
+type Decisions = ReturnType<typeof resolveDecisions>;
+
+const activeRefs = (decisions: Decisions): DecisionRef[] =>
+  [...decisions.indexed].flatMap(([path, node]) =>
+    node.hash && !decisions.excluded.has(path) ? [{ id: node.id, path, hash: node.hash }] : []);
+
+const decisionBaseline = async (cwd: string, config: RagitConfig, record: SessionWrapRecord) => {
+  if (!record.sourceHeadSha || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(record.sourceHeadSha)) return null;
+  try {
+    const manifest = await loadSnapshotManifestIfExists(cwd, record.sourceHeadSha);
+    return manifest ? activeRefs(resolveDecisions(config, manifest.docs, record.decisions, Date.now())) : null;
+  } catch (error) {
+    if (isRagitOperationalError(error)) return null;
+    throw error;
+  }
+};
+
+const reviewDecisions = (working: WorkingMemoryState | null, current: DecisionRef[] | null): RecallPacket["decisionReview"] => {
+  const changed: string[] = [];
+  const retired: string[] = [];
+  if (!working) return { status: "none", changed, retired };
+  if (!working.decisionRefs || !current) return { status: "unavailable", changed, retired };
+  const remaining = new Map(current.map(ref => [ref.id, ref]));
+  for (const prior of working.decisionRefs) {
+    const next = remaining.get(prior.id);
+    if (!next) retired.push(prior.id);
+    else if (prior.hash !== next.hash || prior.path !== next.path) changed.push(prior.id);
+    remaining.delete(prior.id);
+  }
+  for (const id of remaining.keys()) changed.push(id);
+  return { status: changed.length || retired.length ? "changed" : "unchanged", changed, retired };
+};
+
+const hitToDecision = (hit: RetrievalHit, id: string, hash: string, snapshotSha: string): MemoryDecision => ({
   id,
+  source: { path: hit.path, hash, snapshotSha, citation: hit.citation },
   title: fallbackDecisionTitle(hit.path),
   summary: hit.text,
 });
@@ -504,6 +540,7 @@ export const formatRecallPacket = (packet: RecallPacket, view: CliView = "defaul
     `- goal: ${projected.goal}`,
     `- budget: ${projected.budget.used}/${projected.budget.limit}`,
     `- evidence_scope: ${projected.evidence.scope}`,
+    `- decision_review: ${projected.decisionReview.status}`,
     `- session_integrity: ${projected.sessionIntegrity}`,
     `- latest_session: ${projected.latestSessionId ?? "none"}`,
     `- snapshot_status: ${projected.snapshot.status}`,
@@ -533,6 +570,7 @@ export const formatRecallPacket = (packet: RecallPacket, view: CliView = "defaul
 };
 
 const toWorkingState = (record: SessionWrapRecord): WorkingMemoryState => ({
+  decisionRefs: record.decisionRefs,
   goal: record.goal,
   summary: record.summary,
   constraints: record.constraints,
@@ -603,17 +641,17 @@ const validateSavedFields = (value: Pick<SessionWrapRecord, "decisions" | "openL
 
 const decodeSession = (value: SessionWrapRecord, sessionId: string): SessionWrapRecord => {
   validateRecallSessionId(sessionId);
-  const { sessionId: storedId, ...saved } = value;
+  const { sessionId: storedId, decisionRefs, ...saved } = value;
   if (storedId !== sessionId || saved.sourceHeadSha === undefined) throw new Error("Invalid session metadata");
   const input = normalizeSessionWrapInput(saved);
   validateSavedFields(saved);
   if (!input.createdAt) throw new Error("Invalid session timestamp");
-  return { ...input, sessionId, artifactRefs: input.artifactRefs ?? [],
+  return { ...input, sessionId, decisionRefs: verifiedId.test(sessionId) ? decisionRefs : undefined, artifactRefs: input.artifactRefs ?? [],
     createdAt: input.createdAt, sourceHeadSha: input.sourceHeadSha ?? null };
 };
 
 const decodeCurrent = (value: WorkingMemoryState): WorkingMemoryState => {
-  const { latestSessionId, updatedAt, ...saved } = value;
+  const { latestSessionId, updatedAt, decisionRefs: _refs, ...saved } = value;
   if (latestSessionId !== null) validateRecallSessionId(latestSessionId);
   if (saved.sourceHeadSha === undefined || !normalizeTimestamp(updatedAt)) throw new Error("Invalid checkpoint");
   const input = normalizeSessionWrapInput(saved);
@@ -800,6 +838,9 @@ const wrapSession = async (
     createdAt,
   };
 
+  if (verifiedId.test(sessionId)) {
+    rawRecord.decisionRefs = existing ? existing.decisionRefs : await decisionBaseline(cwd, config, rawRecord);
+  }
   const admittedRecord = evaluateAdmissionStructuredValue(
     rawRecord,
     "memory.wrap",
@@ -934,8 +975,13 @@ export const recallMemory = async (
   if (!search.recall) throw new Error("Recall 상태를 준비하지 못했습니다.");
   const { working, decisions, scope } = search.recall;
   const headSha = search.snapshot.resolvedSha;
+  const currentRefs = search.snapshotSha ? activeRefs(decisions) : null;
+  const decisionReview = reviewDecisions(working, currentRefs);
+  if (decisionReview.status === "changed") warnings.push("저장 시점과 적용 가능한 ADR이 달라졌습니다. 다음 행동을 재검토하세요.");
+  if (decisionReview.status === "unavailable") warnings.push("저장 시점과 현재의 ADR을 비교할 수 없습니다. 다음 행동을 재검토하세요.");
   const fingerprint = createHash("sha256").update(JSON.stringify([
     retrievedHits.map(hit => [hit.citation.id, hit.citation.sourceVersion, hit.artifactStatus, hit.sectionTitle, hit.text]).sort(),
+    currentRefs?.map(ref => [ref.id, ref.path, ref.hash]).sort(),
     decisions.working.map(decision => decision.id).sort(),
   ])).digest("hex");
   const changes: RecallPacket["evidence"]["changes"] = [];
@@ -948,11 +994,13 @@ export const recallMemory = async (
   const decisionHits = retrievedHits.flatMap((hit) => {
     if (hit.originType !== "document" || hit.docType !== "adr" || !isDecisionSection(hit.sectionTitle)) return [];
     const node = decisions.indexed.get(hit.path);
-    return node && !decisions.excluded.has(hit.path) ? [hitToDecision(hit, node.id)] : [];
+    return node?.hash && search.snapshotSha && !decisions.excluded.has(hit.path)
+      ? [hitToDecision(hit, node.id, node.hash, search.snapshotSha)] : [];
   });
   const openLoops = working?.openLoops ?? [];
   const relatedDecisions = uniqueBy([...decisions.working, ...decisionHits], (item) => item.id);
   const packet: Omit<RecallPacket, "budget"> = {
+    decisionReview,
     evidence: { scope, headSha, fingerprint, changes },
     sessionIntegrity: !working ? "none" : verifiedId.test(working.latestSessionId ?? "") ? "verified" : "legacy",
     goal: sanitizedGoal.text,

@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveRagitPaths } from "../src/core/project.js";
+import { runIngest } from "../src/core/ingest.js";
 import { reviewArtifacts, sessionMaterialize } from "../src/core/artifacts.js";
 import { eventLedgerFilePath, readLedgerEvents } from "../src/core/event-ledger.js";
 import { recallMemory, runMemoryWrap } from "../src/core/memory.js";
@@ -85,6 +86,32 @@ it("T3.2 keeps linked evidence across automatic and explicit retries", async () 
   expect(moved.evidence.changes).toContain("head");
 });
 
+it("T3.3 compares ADR versions before applying the content budget", async () => {
+  await mkdir(file("docs/adr"), { recursive: true });
+  const index = async (message: string, decision?: string, extra = "") => {
+    if (decision) await writeFile(file("docs/adr/rule.md"), "---\ntype: adr\nid: checkout\n" + extra +
+      "---\n# Checkout\n## Decision\n" + decision + "\n");
+    git("add", "docs");
+    git("commit", "-qm", message, "--allow-empty");
+    await runIngest(cwd, { all: true });
+  };
+  await index("before", "Retry checkout once");
+  const a = await wrap("prepare checkout");
+  await index("code only");
+  expect((await recall()).decisionReview.status).toBe("unchanged");
+  await index("after", "Do not retry checkout");
+  const limited = await recall({ sessionId: a.sessionId, budget: 2 });
+  expect(limited.relatedDecisions).toEqual([]);
+  expect(limited.decisionReview).toMatchObject({ status: "changed", changed: ["checkout"] });
+  expect(limited.warnings.join(" ")).toMatch(/재검토/);
+  const full = await recall();
+  expect(full.relatedDecisions[0].source).toMatchObject({ path: "docs/adr/rule.md", snapshotSha: git("rev-parse", "HEAD") });
+  await index("retire", "Do not retry checkout", "validUntil: 2000-01-01\n");
+  expect((await recall()).decisionReview.retired).toContain("checkout");
+  git("commit", "-qm", "not indexed", "--allow-empty");
+  expect((await recall()).decisionReview.status).toBe("unavailable");
+}, 60000);
+
 it.each([1, 2])("T3.1 refuses to recreate a lost checkpoint before day %i", async day => {
   const payload = { ...input("first"), createdAt: "2026-10-01T01:00:00Z" };
   const a = await runMemoryWrap(cwd, payload);
@@ -116,7 +143,7 @@ it("T3.1 hashes actual legacy bytes and keeps corrupt retry errors private", asy
   const payload = { ...input("save"), createdAt: "2026-10-01T01:00:00Z" };
   const result = await runMemoryWrap(cwd, payload);
   const session = file(result.sessionPath);
-  const raw = JSON.parse(await readFile(session, "utf8"));
+  const { decisionRefs, ...raw } = JSON.parse(await readFile(session, "utf8"));
   await writeFile(session, "PRIVATE_FIXTURE");
   for (const dry of [true, false]) await expect(runMemoryWrap(cwd, payload, dry)).rejects.toThrow(/무결성/);
   await rm(session);
@@ -157,6 +184,21 @@ it("T3.2 labels goal observations and narrows a pinned retry without widening ex
   expect(retry.evidence.changes).toContain("scope");
   expect(retry.retrievedHits).toEqual([]);
 });
+
+it("T3.3 respects CRLF policy without normalizing the committed bytes", async () => {
+  await mkdir(file("docs/adr"), { recursive: true });
+  git("config", "core.autocrlf", "false");
+  const doc = "---\r\ntype: adr\r\nid: windows\r\n---\r\n# Checkout\r\n## Decision\r\nRetry checkout\r\n";
+  await writeFile(file("docs/adr/rule.md"), doc);
+  await writeFile(file("docs/adr/expired.md"), doc.replace("windows", "expired\r\nvalidUntil: 2000-01-01"));
+  git("add", "docs");
+  git("commit", "-qm", "CRLF policies");
+  await runIngest(cwd, { all: true });
+  await wrap("policies");
+  const packet = await recall();
+  expect(packet.relatedDecisions.map(d => d.id)).toEqual(["windows"]);
+  expect(packet.relatedDecisions[0].source?.hash).toBe(createHash("sha256").update(doc).digest("hex"));
+}, 30000);
 
 it("T3.2 flags an expired working decision on retry even at the same HEAD", async () => {
   const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-01T01:00:00Z"));
