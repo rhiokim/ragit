@@ -376,7 +376,7 @@ export const runRepair = async (
   const warnings: string[] = [];
   const actionFilters = options.actions ?? [];
   const plannedActions = withIds(sortActions([
-    ...buildRepairPlan(drift, actionFilters).map(({ actionId: _actionId, ...action }) => action),
+    ...buildRepairPlan(drift, actionFilters),
     ...await buildIngestRecoveryPlan(cwd, actionFilters),
     ...await buildStoreRebuildPlan(cwd, actionFilters),
   ]));
