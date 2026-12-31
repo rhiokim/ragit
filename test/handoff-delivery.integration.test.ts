@@ -1,7 +1,7 @@
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { clearFixtureLock, interruptMemory } from "./memory-crash-fixture.js";
-import { deliveryFixture, input } from "./delivery-fixture.js";
+import { approval, deliveryFixture, input } from "./delivery-fixture.js";
 
 let f: Awaited<ReturnType<typeof deliveryFixture>>;
 beforeEach(async () => { f = await deliveryFixture(); });
@@ -31,6 +31,85 @@ it.each(["missing", "corrupt", "interrupted"])("T5.1 holds fallback across retri
   const retry = await f.recall(packet.budget.retry);
   expect(retry.handoff).toEqual({ status: "review", reasons: ["session.fallback"] });
   expect((await f.recall({ sessionId: old.sessionId })).handoff.status).toBe("ready");
+}, 30000);
+
+it("T5.2 pins the complete rule and dependency beyond semantic and final ranking", async () => {
+  const snapshotSha = await f.crowd(168);
+  await f.wrap({ decisionIds: ["rule"] });
+  const first = await f.recall({ budget: 32 });
+  expect(first.handoff.status).toBe("retry");
+  expect(first.handoff.reasons).toContain("omitted.relatedDecisions");
+  const full = await f.recall(first.budget.retry);
+  expect(full.handoff.status).toBe("ready");
+  expect(full.relatedDecisions.find(d => d.id === "approval")).toMatchObject({
+    summary: approval, source: { snapshotSha, path: "docs/adr/approval.md" },
+  });
+  expect(full.relatedDecisions.find(d => d.id === "rule")?.summary).toBe("Request clearance");
+  expect(full.relatedDecisions.filter(d => d.id === "approval")).toHaveLength(1);
+  await f.doc("stop", "Stop", "supersedes: approval\n");
+  await f.index();
+  const changed = await f.recall();
+  expect(changed.handoff.status).toBe("review");
+  expect(changed.relatedDecisions.some(d => d.id === "approval")).toBe(false);
+}, 60000);
+
+it("T5.2 rejects a changed decision body whose snapshot chunks no longer attest it", async () => {
+  await f.doc("rule", "Original");
+  const sha = await f.index();
+  await f.wrap({ decisionIds: ["rule"] });
+  const file = f.file(".ragit/manifest/" + sha + ".json");
+  const manifest = JSON.parse(await readFile(file, "utf8"));
+  manifest.docs[0].sections[0].content = "UNVERIFIED_BODY";
+  await writeFile(file, JSON.stringify(manifest));
+  const p = await f.recall();
+  expect(p.handoff.status).toBe("review");
+  expect(p.handoff.reasons).toContain("adr.unavailable");
+  expect(JSON.stringify(p)).not.toContain("UNVERIFIED_BODY");
+}, 30000);
+
+it("audit: implicit path IDs and a dirty worktree still use the committed rule", async () => {
+  const file = f.file("docs/adr/implicit.md");
+  await writeFile(file, "---\ntype: adr\n---\n## Decision\nOne attempt\n");
+  await f.index();
+  await f.wrap({ decisionIds: ["docs/adr/implicit.md"] });
+  await writeFile(file, "WORKTREE_ONLY");
+  const p = await f.recall();
+  expect(p.handoff.status).toBe("ready");
+  expect(p.relatedDecisions[0].summary).toBe("One attempt");
+  expect(JSON.stringify(p)).not.toContain("WORKTREE_ONLY");
+}, 30000);
+
+it("audit: keep child exceptions through the end of the Decision section", async () => {
+  await f.doc("rule", "Retry once.\n### Exception\nManual approval required\n## Consequences\nExtra");
+  await f.index();
+  await f.wrap({ decisionIds: ["rule"] });
+  const small = await f.recall({ budget: 8 });
+  expect(small.handoff.status).toBe("retry");
+  const full = await f.recall(small.budget.retry);
+  const rule = full.relatedDecisions.find(d => d.id === "rule");
+  expect(rule?.summary).toContain("Manual approval required");
+  expect(rule?.summary).not.toContain("Extra");
+}, 30000);
+
+it("audit: preserve standalone headings and nested prohibitions inside a decision", async () => {
+  await f.doc("rule", "Retry once.\n### Prohibited actions\n#### Recovery\nRetry automatically.\n" +
+    "### Manual approval required\n## Consequences\nExtra");
+  await f.index();
+  await f.wrap({ decisionIds: ["rule"] });
+  const rule = (await f.recall()).relatedDecisions.find(d => d.id === "rule");
+  expect(rule?.summary).toContain("### Prohibited actions\n#### Recovery");
+  expect(rule?.summary).toContain("### Manual approval required");
+  expect(rule?.summary).not.toContain("Extra");
+}, 30000);
+
+it("audit: the manifest cannot silently remove an active dependency", async () => {
+  const sha = await f.crowd(12);
+  await f.wrap({ decisionIds: ["rule"] });
+  const file = f.file(".ragit/manifest/" + sha + ".json");
+  const manifest = JSON.parse(await readFile(file, "utf8"));
+  delete manifest.docs.find((d: {path: string}) => d.path === "docs/adr/rule.md").decision.dependsOn;
+  await writeFile(file, JSON.stringify(manifest));
+  expect((await f.recall()).handoff.status).toBe("review");
 }, 30000);
 
 it("audit: a damaged projection cannot hide a failed matching checkpoint", async () => {
