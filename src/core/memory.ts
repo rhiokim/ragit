@@ -420,12 +420,6 @@ const uniqueBy = <T>(items: T[], keyOf: (item: T) => string): T[] => {
   return result;
 };
 
-const compactText = (text: string, max = 200): string => {
-  const normalized = normalizeWhitespace(text);
-  if (normalized.length <= max) return normalized;
-  return `${normalized.slice(0, max)}...`;
-};
-
 const hitToDecision = (hit: RetrievalHit, id: string, hash: string, snapshotSha: string): MemoryDecision => ({
   id,
   source: { path: hit.path, hash, snapshotSha, citation: hit.citation },
@@ -477,7 +471,7 @@ const projectDecision = (item: MemoryDecision, view: CliView): MemoryDecision =>
   if (view === "full") return item;
   return {
     ...item,
-    summary: compactText(item.summary, view === "minimal" ? 120 : 240),
+    // A decision summary may end with an exception or a prohibition.
     rationale: view === "minimal" ? undefined : item.rationale,
     alternatives: view === "minimal" ? undefined : item.alternatives,
     consequences: view === "minimal" ? undefined : item.consequences,

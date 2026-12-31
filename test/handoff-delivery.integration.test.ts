@@ -1,7 +1,8 @@
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { projectRecallPacket } from "../src/core/memory.js";
 import { clearFixtureLock, interruptMemory } from "./memory-crash-fixture.js";
-import { approval, deliveryFixture, input } from "./delivery-fixture.js";
+import { approval, deliveryFixture, input, prohibition } from "./delivery-fixture.js";
 
 let f: Awaited<ReturnType<typeof deliveryFixture>>;
 beforeEach(async () => { f = await deliveryFixture(); });
@@ -65,6 +66,23 @@ it("T5.2 rejects a changed decision body whose snapshot chunks no longer attest 
   expect(p.handoff.status).toBe("review");
   expect(p.handoff.reasons).toContain("adr.unavailable");
   expect(JSON.stringify(p)).not.toContain("UNVERIFIED_BODY");
+}, 30000);
+
+it("T5.3 keeps the prohibition in every view or requires another read", async () => {
+  await f.doc("limit", "one attempt");
+  await f.index();
+  await f.wrap({ decisions: [{ id: "manual", title: "승인", summary: prohibition }] });
+  const original = await f.recall();
+  for (const view of ["minimal", "default", "full"] as const) {
+    const p = projectRecallPacket(original, view);
+    expect(p.handoff.status).toBe("ready");
+    expect(p.relatedDecisions.find(d => d.id === "manual")?.summary).toBe(prohibition);
+    expect(p.serializedBytes).toBe(Buffer.byteLength(JSON.stringify(p)));
+  }
+  const small = await f.recall({ maxBytes: 1800 });
+  expect(small.serializedBytes).toBeLessThanOrEqual(1800);
+  expect(small.handoff.status).toBe("retry");
+  expect((await f.recall(small.budget.retry)).relatedDecisions[0].summary).toBe(prohibition);
 }, 30000);
 
 it("audit: implicit path IDs and a dirty worktree still use the committed rule", async () => {
