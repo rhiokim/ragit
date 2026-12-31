@@ -296,8 +296,9 @@ describe("retrieval evaluation reports and thresholds", () => {
         dimensions: 1536,
         version: "openai-text-embedding-3-small-1536",
         developmentOnly: false,
+        // @ts-expect-error Exercise runtime validation with an unsupported endpoint class.
         endpointClass: "invalid",
-      } as RetrievalBenchmarkProfile,
+      },
       generatedAt: "2026-07-15T00:00:00.000Z",
     })).toThrow("benchmark profile is invalid");
     expect(() => buildRetrievalBenchmarkReport({

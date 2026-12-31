@@ -123,9 +123,9 @@ const invalidDiagnostic = (transactionId: string, detail: string): IngestTransac
 
 export const scanIngestTransactions = async (cwd: string): Promise<IngestTransactionDiagnostics> => {
   const directory = resolveRagitPaths(cwd).runtimeTransactionsDir;
-  let entries: Awaited<ReturnType<typeof readdir>>;
+  let names: string[];
   try {
-    entries = await readdir(directory, { withFileTypes: true });
+    names = await readdir(directory);
   } catch (error) {
     if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") {
       return {
@@ -144,14 +144,14 @@ export const scanIngestTransactions = async (cwd: string): Promise<IngestTransac
   }
 
   const transactions: IngestTransactionDiagnostic[] = [];
-  for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
-    if (!entry.name.endsWith(".json")) continue;
-    const transactionId = entry.name.slice(0, -".json".length);
+  for (const name of names.sort((left, right) => left.localeCompare(right))) {
+    if (!name.endsWith(".json")) continue;
+    const transactionId = name.slice(0, -".json".length);
     if (!isSafeIngestTransactionId(transactionId)) {
-      transactions.push(invalidDiagnostic(entry.name, "unsafe transaction journal filename"));
+      transactions.push(invalidDiagnostic(name, "unsafe transaction journal filename"));
       continue;
     }
-    const target = path.join(directory, entry.name);
+    const target = path.join(directory, name);
     try {
       const metadata = await lstat(target);
       if (!metadata.isFile() || metadata.isSymbolicLink()) {
