@@ -125,6 +125,8 @@ export interface SessionWrapRecord extends CheckpointBaseline {
 }
 
 export interface WorkingMemoryState extends CheckpointBaseline {
+  // Set only by automatic selection, never trusted from disk.
+  fallback?: true;
   goal: string;
   summary: string;
   constraints: string[];

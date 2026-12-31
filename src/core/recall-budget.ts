@@ -107,8 +107,9 @@ const selectRecall = (packet: Candidates, limit: number, maxBytes: number | unde
     const missing = Object.entries(budget.omitted).map(([field, count]) => `${field}=${count}`).join(", ");
     const selected = packet.latestSessionId;
     const { scope, headSha, fingerprint } = packet.evidence;
+    const fallback = packet.handoff.reasons.includes("session.fallback");
     const retry = { goal: packet.goal, ...(selected ? { sessionId: selected } : {}),
-      budget: budget.required, evidence: { scope, headSha, fingerprint } };
+      budget: budget.required, evidence: { scope, headSha, fingerprint, ...(fallback ? { fallback: true as const } : {}) } };
     if (budget.required > MAX_MCP_BUDGET) {
       budget.cliRetry = retry;
       if (limit < MAX_MCP_BUDGET && goalUnits <= MAX_MCP_BUDGET) budget.retry = { ...retry, budget: MAX_MCP_BUDGET };
@@ -118,7 +119,9 @@ const selectRecall = (packet: Candidates, limit: number, maxBytes: number | unde
     if (budget.cliRetry) warnings.push("MCP 상한은 32000입니다. 전체 조회에는 CLI의 budget.cliRetry를 사용하세요.");
     if (maxBytes !== undefined) warnings.push("재시도 시 바이트 제한 해제.");
     const selection = selected ? `--session-id ${selected} ` : "";
-    warnings.push(`예산 생략(${missing}). 재시도 ${selection}--budget ${budget.required} --view full`);
+    warnings.push(fallback
+      ? `예산 생략(${missing}). 검토 사유를 유지하려면 ${budget.cliRetry ? "budget.cliRetry" : "budget.retry"} JSON으로 재시도하세요: ragit memory recall --input - --view full`
+      : `예산 생략(${missing}). 재시도 ${selection}--budget ${budget.required} --view full`);
   }
   const omissions = Object.keys(budget.omitted)
     .filter(field => field !== "retrievedHits" && (field !== "relatedDecisions" || requiredDecisionMissing))

@@ -20,6 +20,7 @@ export const RECALL_SESSION_ID_PATTERN = "^[A-Za-z0-9_-]{1,128}$";
 const recallSessionIdPattern = new RegExp(RECALL_SESSION_ID_PATTERN);
 
 export interface EvidenceBaseline {
+  fallback?: true;
   scope: "goal" | "session";
   headSha: string | null;
   fingerprint: string;
@@ -139,14 +140,15 @@ export const normalizeContextPackCommandInput = (value: unknown): ContextPackCom
 export const normalizeEvidence = (value: unknown): EvidenceBaseline | undefined => {
   if (value === undefined) return;
   const raw = asObject(value, "recall.evidence");
-  assertAllowedKeys(raw, ["scope", "headSha", "fingerprint"], "recall.evidence");
+  assertAllowedKeys(raw, ["scope", "headSha", "fingerprint", "fallback"], "recall.evidence");
   const { scope, headSha, fingerprint } = raw;
-  if ((scope !== "goal" && scope !== "session") ||
+  if ((raw.fallback !== undefined && raw.fallback !== true) ||
+      (scope !== "goal" && scope !== "session") ||
       (headSha !== null && (typeof headSha !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(headSha))) ||
       typeof fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(fingerprint)) {
     throw new Error("recall.evidence 값이 올바르지 않습니다.");
   }
-  return { scope, headSha, fingerprint };
+  return { scope, headSha, fingerprint, ...(raw.fallback === true ? { fallback: true } : {}) };
 };
 
 export const normalizeRecallCommandInput = (value: unknown): RecallCommandInput => {
