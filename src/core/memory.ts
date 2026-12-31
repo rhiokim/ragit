@@ -26,7 +26,7 @@ import {
   SessionWrapRecord,
   WorkingMemoryState,
 } from "./memoryTypes.js";
-import { previewPromotionReplay, withMemoryWrite, type MemoryWrite } from "./memory-write.js";
+import { pendingSession, previewPromotionReplay, withMemoryWrite, type MemoryWrite } from "./memory-write.js";
 import { ensureRagitStructure } from "./project.js";
 import { budgetRecall, DEFAULT_RECALL_BUDGET, validateRecallBudget } from "./recall-budget.js";
 import { runUnifiedRetrieval, type RetrievalExecutionPolicy } from "./retrieval.js";
@@ -525,7 +525,10 @@ export const loadWorkingMemoryState = async (cwd: string): Promise<WorkingMemory
   const config = await loadConfig(cwd);
   const paths = resolveMemoryPaths(cwd, config);
   await ensureMemoryLayout(paths);
-  return readJsonIfExists<WorkingMemoryState>(paths.currentPath);
+  const before = await pendingSession(cwd);
+  const state = await readCandidate(paths.currentPath, decodeCurrent);
+  return state?.latestSessionId && (state.latestSessionId === before ||
+    state.latestSessionId === await pendingSession(cwd)) ? null : state;
 };
 
 export const loadOpenLoopRegistry = async (cwd: string): Promise<OpenLoopRegistry | null> => {
@@ -533,7 +536,10 @@ export const loadOpenLoopRegistry = async (cwd: string): Promise<OpenLoopRegistr
   const config = await loadConfig(cwd);
   const paths = resolveMemoryPaths(cwd, config);
   await ensureMemoryLayout(paths);
-  return readJsonIfExists<OpenLoopRegistry>(paths.openLoopsPath);
+  const before = await pendingSession(cwd);
+  const registry = await readJsonIfExists<OpenLoopRegistry>(paths.openLoopsPath);
+  return registry?.latestSessionId && (registry.latestSessionId === before ||
+    registry.latestSessionId === await pendingSession(cwd)) ? null : registry;
 };
 
 const sessionFilesNewestFirst = async (directory: string): Promise<string[]> => {
@@ -547,6 +553,58 @@ const sessionFilesNewestFirst = async (directory: string): Promise<string[]> => 
     .sort((left, right) => sortKey(right).localeCompare(sortKey(left)));
 };
 
+// Do not pass malformed nested objects from disk through to a caller.
+const validateSavedFields = (value: Pick<SessionWrapRecord, "decisions" | "openLoops" | "episode">) => {
+  for (const decision of value.decisions) {
+    if (decision.rationale !== undefined) asString(decision.rationale, "rationale");
+  }
+  for (const loop of value.openLoops) {
+    if (loop.id !== undefined) asString(loop.id, "id");
+    if (loop.sourceSessionId !== undefined) asString(loop.sourceSessionId, "sourceSessionId");
+  }
+  if (value.episode?.title !== undefined) asString(value.episode.title, "episode.title");
+};
+
+const decodeSession = (value: SessionWrapRecord, sessionId: string): SessionWrapRecord => {
+  validateRecallSessionId(sessionId);
+  const { sessionId: storedId, ...saved } = value;
+  if (storedId !== sessionId || saved.sourceHeadSha === undefined) throw new Error("Invalid session metadata");
+  const input = normalizeSessionWrapInput(saved);
+  validateSavedFields(saved);
+  if (!input.createdAt) throw new Error("Invalid session timestamp");
+  return { ...input, sessionId, artifactRefs: input.artifactRefs ?? [],
+    createdAt: input.createdAt, sourceHeadSha: input.sourceHeadSha ?? null };
+};
+
+const decodeCurrent = (value: WorkingMemoryState): WorkingMemoryState => {
+  const { latestSessionId, updatedAt, ...saved } = value;
+  if (latestSessionId !== null) validateRecallSessionId(latestSessionId);
+  if (saved.sourceHeadSha === undefined || !normalizeTimestamp(updatedAt)) throw new Error("Invalid checkpoint");
+  const input = normalizeSessionWrapInput(saved);
+  validateSavedFields(saved);
+  return {
+    goal: input.goal, summary: input.summary, constraints: input.constraints,
+    openLoops: input.openLoops, nextActions: input.nextActions, decisions: input.decisions,
+    episode: input.episode, artifactRefs: input.artifactRefs ?? [],
+    sourceHeadSha: input.sourceHeadSha ?? null, latestSessionId, updatedAt,
+  };
+};
+
+const readCandidate = async <T>(file: string, decode: (value: T) => T, warnings?: string[]) => {
+  const text = await readFile(file, "utf8").catch(error => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (text === null) return null;
+  try {
+    return decode(JSON.parse(text));
+  } catch {
+    const warning = "형식이 손상된 작업 기록을 제외했습니다.";
+    if (warnings && !warnings.includes(warning)) warnings.push(warning);
+    return null;
+  }
+};
+
 const selectWorkingState = async (
   cwd: string,
   paths: ResolvedMemoryPaths,
@@ -557,17 +615,29 @@ const selectWorkingState = async (
   const compatible = commitCompatibility(cwd, head);
   const matches = async (state: WorkingMemoryState | SessionWrapRecord) =>
     normalizeWhitespace(state.goal) === normalizeWhitespace(goal) && compatible(state.sourceHeadSha);
-  const current = await readJsonIfExists<WorkingMemoryState>(paths.currentPath);
-  if (current && await matches(current)) return current;
-  if (current) {
+  const pending = await pendingSession(cwd);
+  if (pending) warnings.push("완료되지 않은 세션을 제외했습니다. 중단된 메모리 쓰기를 확인하세요.");
+  const current = await readCandidate(paths.currentPath, decodeCurrent, warnings);
+  const choose = async (id: string) => {
+    if (id === pending) return null;
+    const record = await readCandidate<SessionWrapRecord>(path.join(paths.sessionDir, id + ".json"),
+      raw => decodeSession(raw, id), warnings);
+    if (!record || id === await pendingSession(cwd) || !await matches(record)) return null;
+    return toWorkingState(record);
+  };
+  if (current && await matches(current)) {
+    if (current.latestSessionId === null) return current;
+    // Use the same immutable checkpoint as an explicit retry, even if the
+    // projection or its backing record was independently changed on disk.
+    const selected = await choose(current.latestSessionId);
+    if (selected) return selected;
+    warnings.push("현재 작업에 연결된 완료 세션을 확인할 수 없습니다.");
+  } else if (current) {
     warnings.push("요청한 목표 또는 현재 커밋 계보와 일치하지 않는 working memory를 제외했습니다.");
   }
-
-  // A different task can own current.json. Restore one complete wrap, so
-  // cleared constraints and closed loops cannot reappear from another wrap.
   for (const name of await sessionFilesNewestFirst(paths.sessionDir)) {
-    const record = await readJsonIfExists<SessionWrapRecord>(path.join(paths.sessionDir, name));
-    if (record && await matches(record)) return toWorkingState(record);
+    const selected = await choose(path.basename(name, ".json"));
+    if (selected) return selected;
   }
   return null;
 };
@@ -583,6 +653,7 @@ const selectRequestedSession = async (
     details: { sessionId },
     recovery: { command: "ragit describe memory recall" },
   };
+  const before = await pendingSession(cwd);
   let content: string;
   try {
     content = await readFile(path.join(paths.sessionDir, `${sessionId}.json`), "utf8");
@@ -593,21 +664,12 @@ const selectRequestedSession = async (
     throw new RagitOperationalError("MEMORY_SESSION_INVALID", "요청한 세션을 읽을 수 없습니다.", errorOptions);
   }
 
+  if (sessionId === before || sessionId === await pendingSession(cwd)) {
+    throw new RagitOperationalError("MEMORY_SESSION_NOT_FOUND", "아직 완료되지 않은 세션입니다.", errorOptions);
+  }
   let record: SessionWrapRecord;
   try {
-    const { sessionId: storedId, ...saved } = JSON.parse(content);
-    if (storedId !== sessionId || saved.createdAt === undefined || saved.sourceHeadSha === undefined) {
-      throw new Error("Session metadata is incomplete or inconsistent.");
-    }
-    const input = normalizeSessionWrapInput(saved);
-    if (!input.createdAt) throw new Error("Session timestamp is missing.");
-    record = {
-      ...input,
-      sessionId,
-      artifactRefs: input.artifactRefs ?? [],
-      createdAt: input.createdAt,
-      sourceHeadSha: input.sourceHeadSha ?? null,
-    };
+    record = decodeSession(JSON.parse(content), sessionId);
   } catch {
     throw new RagitOperationalError("MEMORY_SESSION_INVALID", "요청한 세션의 형식이 올바르지 않습니다.", errorOptions);
   }
@@ -627,9 +689,14 @@ export const loadLatestSessionWrap = async (cwd: string): Promise<SessionWrapRec
   const config = await loadConfig(cwd);
   const paths = resolveMemoryPaths(cwd, config);
   await ensureMemoryLayout(paths);
-  const [latest] = await sessionFilesNewestFirst(paths.sessionDir);
-  if (!latest) return null;
-  return readJsonIfExists<SessionWrapRecord>(path.join(paths.sessionDir, latest));
+  const pending = await pendingSession(cwd);
+  for (const name of await sessionFilesNewestFirst(paths.sessionDir)) {
+    const id = path.basename(name, ".json");
+    if (id === pending) continue;
+    const record = await readCandidate<SessionWrapRecord>(path.join(paths.sessionDir, name), raw => decodeSession(raw, id));
+    if (record && id !== await pendingSession(cwd)) return record;
+  }
+  return null;
 };
 
 export const runMemoryWrap = async (cwd: string, input: SessionWrapInput, dryRun = false): Promise<MemoryWrapResult> => {

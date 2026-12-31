@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { eventLedgerFilePath, readLedgerEvents } from "../src/core/event-ledger.js";
-import { promoteMemory, recallMemory, runMemoryWrap } from "../src/core/memory.js";
+import { loadLatestSessionWrap, loadWorkingMemoryState, loadOpenLoopRegistry, promoteMemory, recallMemory, runMemoryWrap } from "../src/core/memory.js";
 import { resolveRagitPaths } from "../src/core/project.js";
+import { withStoreWriteLock } from "../src/core/store-write-lock.js";
 import { batch, clearFixtureLock, interruptMemory } from "./memory-crash-fixture.js";
 
 const goal = "resume checkout";
@@ -30,6 +31,11 @@ it.each(["session", "open-loops.json", "current.json", "ledger"])("T2.1 retries 
   const preview = await runMemoryWrap(cwd, wrap(2), true);
   interruptMemory(cwd, "runMemoryWrap", wrap(2), boundary === "session" ? path.basename(preview.sessionPath) : boundary);
   const { sessionId } = preview;
+  const auto = (await recallMemory(cwd, goal)).packet;
+  if (boundary !== "ledger") {
+    expect(auto.latestSessionId).toBe(first.sessionId);
+    await expect(recallMemory(cwd, goal, { sessionId })).rejects.toMatchObject({ code: "MEMORY_SESSION_NOT_FOUND" });
+  } else expect(auto.latestSessionId).toBe(sessionId);
   await expect(runMemoryWrap(cwd, wrap(2))).rejects.toMatchObject({ code: "STORE_WRITE_LOCK_STALE" });
   await clearFixtureLock(cwd);
   const retry = await runMemoryWrap(cwd, wrap(2));
@@ -65,6 +71,54 @@ it("T2.2 refuses to overwrite edits or replan on top of a conflict", async () =>
   expect((await readdir(file("docs/adr"))).some(f => f.includes("-2.md"))).toBe(false);
 });
 
+it.each(["current", "unrelated", "shape"])("T2.3 isolates invalid %s while retaining explicit errors", async which => {
+  const one = await runMemoryWrap(cwd, wrap(1));
+  const other = await runMemoryWrap(cwd, wrap(2, "other"));
+  const target = file(which === "current" ? one.currentPath : other.sessionPath);
+  const invalid = which === "shape" ? '{"goal":42}' : '{"private-fixture"';
+  await writeFile(target, invalid);
+  const { packet } = await recallMemory(cwd, goal);
+  expect(packet.latestSessionId).toBe(one.sessionId);
+  expect(packet.warnings.join(" ")).toMatch(/손상|형식/);
+  expect(JSON.stringify(packet)).not.toContain("private-fixture");
+  expect(await readFile(target, "utf8")).toBe(invalid);
+  await writeFile(file(one.sessionPath), invalid);
+  await expect(recallMemory(cwd, goal, { sessionId: one.sessionId })).rejects.toMatchObject({ code: "MEMORY_SESSION_INVALID" });
+  expect((await recallMemory(cwd, goal)).packet.latestSessionId).toBeNull();
+});
+
+it("T2.3 propagates I/O failures", async () => {
+  const a = await runMemoryWrap(cwd, wrap(1));
+  await rm(file(a.currentPath));
+  await mkdir(file(a.currentPath));
+  await expect(recallMemory(cwd, goal)).rejects.toMatchObject({ code: "EISDIR" });
+});
+
+it("T2.4 pins the automatic budget retry across a newer wrap", async () => {
+  const first = await runMemoryWrap(cwd, wrap(1));
+  const { packet } = await recallMemory(cwd, goal, { budget: 2 });
+  const retry = packet.budget.retry;
+  expect(retry).toEqual({ goal, sessionId: first.sessionId, budget: packet.budget.required });
+  expect(packet.warnings.join(" ")).toContain("--session-id " + first.sessionId);
+  await runMemoryWrap(cwd, wrap(2));
+  expect((await recallMemory(cwd, goal)).packet.summary).toBe("checkpoint 2");
+  expect((await recallMemory(cwd, goal, retry)).packet.summary).toBe("checkpoint 1");
+  expect((await recallMemory(cwd, goal)).packet.budget.retry).toBeUndefined();
+});
+
+it("audit: excludes unfinished projections from the recovery view and blocks ingest", async () => {
+  await runMemoryWrap(cwd, wrap(1));
+  const preview = await runMemoryWrap(cwd, wrap(2), true);
+  interruptMemory(cwd, "runMemoryWrap", wrap(2), "current.json");
+  await clearFixtureLock(cwd);
+  expect((await loadWorkingMemoryState(cwd))?.latestSessionId).not.toBe(preview.sessionId);
+  expect((await loadLatestSessionWrap(cwd))?.sessionId).not.toBe(preview.sessionId);
+  expect((await loadOpenLoopRegistry(cwd))?.latestSessionId).not.toBe(preview.sessionId);
+  await expect(withStoreWriteLock(cwd, { command: "ingest" }, async () => true))
+    .rejects.toMatchObject({ code: "MEMORY_RECOVERY_REQUIRED" });
+  await runMemoryWrap(cwd, wrap(2));
+});
+
 it("audit: refuses to acknowledge a partial ledger line", async () => {
   interruptMemory(cwd, "runMemoryWrap", wrap(1), "ledger");
   await clearFixtureLock(cwd);
@@ -96,6 +150,50 @@ it("audit: a crash during staging recovers only its own temporary file", async (
   await clearFixtureLock(cwd);
   await promoteMemory(cwd, batch);
   expect((await readdir(file("docs/adr"))).sort()).toEqual(["keep-receipts.md", "keep-retry.md", "unrelated.tmp"]);
+});
+
+it("audit: never returns unvalidated nested fields or suggests an unreadable session", async () => {
+  const prior = await runMemoryWrap(cwd, wrap(1));
+  const current = await runMemoryWrap(cwd, { ...wrap(2), decisions: [{ id: "d", title: "Keep", summary: "Safe" }] });
+  const invalid = await json(current.currentPath);
+  invalid.decisions[0].rationale = { raw: "PRIVATE_FIXTURE" };
+  await writeFile(file(current.currentPath), JSON.stringify(invalid));
+  const result = await recallMemory(cwd, goal);
+  expect(result.json).not.toContain("PRIVATE_FIXTURE");
+  expect(result.packet.warnings.join(" ")).toMatch(/손상|형식/);
+  delete invalid.decisions[0].rationale;
+  await writeFile(file(current.currentPath), JSON.stringify(invalid));
+  await writeFile(file(current.sessionPath), "{");
+  const limited = await recallMemory(cwd, goal, { budget: 2 });
+  expect(limited.packet.budget.retry?.sessionId).toBe(prior.sessionId);
+});
+
+it("audit: an uncommitted session is hidden while a recovery rolls it back", async () => {
+  const prior = await runMemoryWrap(cwd, wrap(1));
+  const next = await runMemoryWrap(cwd, wrap(2), true);
+  interruptMemory(cwd, "runMemoryWrap", wrap(2), "current.json");
+  await clearFixtureLock(cwd);
+  const fs = await import("node:fs/promises");
+  const original = fs.default.readFile;
+  const { syncBuiltinESMExports } = await import("node:module");
+  let raced = false;
+  try {
+    fs.default.readFile = (async (...args: Parameters<typeof original>) => {
+      const data = await original(...args);
+      if (!raced && args[0] === file(next.sessionPath)) {
+        raced = true;
+        await promoteMemory(cwd, batch);
+      }
+      return data;
+    }) as typeof original;
+    syncBuiltinESMExports();
+    await expect(recallMemory(cwd, goal, { sessionId: next.sessionId })).rejects.toMatchObject({ code: "MEMORY_SESSION_NOT_FOUND" });
+  } finally {
+    fs.default.readFile = original;
+    syncBuiltinESMExports();
+  }
+  expect(raced).toBe(true);
+  expect((await recallMemory(cwd, goal)).packet.latestSessionId).toBe(prior.sessionId);
 });
 
 it.each(["event","backup"])("audit: corrupt journal %s must not trigger destructive recovery", async kind => {
