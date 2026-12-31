@@ -1,0 +1,12 @@
+[
+  {
+    "goal": "restore checkout", "summary": "Adapter ready", "constraint": "Keep receipts",
+    "loop": "Pending retry", "action": "Run checkout tests", "decision": "Retry once",
+    "createdAt": "2026-08-01T10:00:00Z"
+  },
+  {
+    "goal": "로그인 재개", "summary": "인증 모듈 완료", "constraint": "쿠키 유지",
+    "loop": "세션 확인", "action": "인증 테스트 실행", "decision": "만료 시간 유지",
+    "createdAt": "2026-08-01T11:00:00Z"
+  }
+]

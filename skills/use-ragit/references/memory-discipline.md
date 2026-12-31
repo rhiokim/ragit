@@ -19,6 +19,8 @@ Prefer:
 ragit memory recall "resume auth flow" --view minimal --format json
 ```
 
+Check `budget.omitted` before acting. If progress, constraints, loops or next actions were omitted, repeat the same goal with `--budget` set to `budget.required` and `--view full`. Check warnings for excluded decisions. A larger budget cannot restore expired or superseded decisions.
+
 Use `query` instead when the user only wants snapshot-scoped retrieval with no working-memory continuity.
 
 ## Allow `memory wrap` Only For Deliberate Session State

@@ -327,8 +327,14 @@ pnpm ragit context pack "Implementation plan for this sprint" --budget 1200 --vi
 `memory recall` rebuilds a resume packet by layering working state on top of retrieval.
 
 ```bash
-pnpm ragit memory recall "resume auth flow" --view minimal --format both
+pnpm ragit memory recall "resume auth flow" --budget 600 --view minimal --format both
 ```
+
+The default budget is 1,200 whitespace-delimited content units. Recall reserves the goal and then fits complete items in priority order, starting with progress and constraints, followed by open loops, next actions, decisions, document hits and local observations. Check `budget.omitted` before continuing work. For all eligible items, repeat with `--budget` set to `budget.required` and `--view full`. Metadata and formatting are outside the count.
+
+Working decisions and indexed ADRs can declare `supersedes`, `invalidates`, `dependsOn`, `validFrom` and `validUntil`. Use stable IDs to connect decisions. Recall resolves these fields against the selected working state and exact snapshot at the current time. Re-ingest older snapshots with `ragit ingest --all` at their commits to capture ADR metadata.
+
+Run `pnpm benchmark:handoff:verify` to check [handoff accuracy, isolation and context size](benchmarks/handoff/v1/README.md) offline.
 
 ### Optional Agent / Automation
 

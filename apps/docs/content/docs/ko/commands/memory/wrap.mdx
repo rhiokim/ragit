@@ -68,6 +68,8 @@ pnpm ragit memory wrap --input <path|-> \
 - JSON 출력에는 `sessionId`, `sessionPath`, `currentPath`, `openLoopsPath`, `sourceHeadSha`, `dryRun`이 포함됩니다.
 - `--dry-run`은 payload 형식을 검증하고 타깃 파일만 보여주며 실제 쓰기는 하지 않습니다.
 
+각 결정에 고유한 `id`와 선택적인 `supersedes`, `invalidates`, `dependsOn` ID 배열, `validFrom`과 `validUntil` 날짜를 지정할 수 있습니다.
+
 ## 대표 사용 예시
 
 사람용 터미널 예시:

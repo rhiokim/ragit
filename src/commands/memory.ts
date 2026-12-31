@@ -39,8 +39,9 @@ export const runMemoryRecallCommand = async (
   goal: string,
   format: CliFormat = "both",
   view: CliView = "default",
+  budget?: number,
 ): Promise<void> => {
-  const result = await recallMemory(cwd, goal);
+  const result = await recallMemory(cwd, goal, { budget });
   const formatted = formatRecallPacket(result.packet, view);
   const envelope = buildCliEnvelope("memory recall", cwd, projectRecallPacket(result.packet, view), result.packet.warnings);
   emitCliOutput({ envelope, format, text: formatted.markdown });

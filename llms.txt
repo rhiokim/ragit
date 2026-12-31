@@ -36,7 +36,7 @@ RAGit은 AI Agent 프로젝트의 문서와 컨텍스트를 저장소 내부에�
 - `pnpm ragit query "<question>" --format both`
 - `pnpm ragit context pack "<goal>" --budget 1200`
 - `pnpm ragit memory wrap --input session-wrap.json`
-- `pnpm ragit memory recall "<goal>" --format both`
+- `pnpm ragit memory recall "<goal>" --budget 1200 --format both`
 - `pnpm ragit memory promote --input promotion-batch.json`
 - `pnpm ragit migrate from-json-store --dry-run`
 - `pnpm ragit migrate from-sqlitevss --dry-run`

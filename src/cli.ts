@@ -753,15 +753,19 @@ memory
   .command("recall")
   .description("목표 기준 복원 패킷 생성")
   .argument("<goal>")
+  .option("--budget <tokens>", "공백 구분 콘텐츠 단위의 복원 예산", collectRepeatedOption, [])
   .option("--format <format>", "text|json|both", "both")
   .option("--view <view>", "minimal|default|full", "default")
   .option("--cwd <path>", "대상 저장소 경로")
   .action(async (goal, options) => {
+    if (options.budget.length > 1) throw new Error("--budget 옵션은 한 번만 지정하세요.");
+    const budget = parseOptionalPositiveSafeInteger(options.budget[0], "recall.budget");
     await runMemoryRecallCommand(
       await resolveCwd(options.cwd),
       goal,
       normalizeCliFormat(options.format, "both"),
       normalizeCliView(options.view, "default"),
+      budget,
     );
   });
 

@@ -43,6 +43,9 @@ pnpm ragit memory promote --input <path|-> \
   "promotionCandidates": [
     {
       "kind": "decision",
+      "id": "auth-refresh-v2",
+      "supersedes": ["auth-refresh-v1"],
+      "validFrom": "2026-06-01",
       "title": "Keep refresh handling outside manifest mutation",
       "summary": "Separates active auth refresh logic from snapshot writes.",
       "context": "Auth migration",
@@ -55,6 +58,8 @@ pnpm ragit memory promote --input <path|-> \
 - JSON output includes `createdFiles`, `plannedFiles`, `sourceHeadSha`, `ingested`, `dryRun`, and `warnings`.
 - `--dry-run` tells you which document files would be created.
 - Promotion reports `ingested: false`. A successful apply warns you to commit the generated documents and run `ragit ingest --all` for the first snapshot or a supported incremental ingest after a trusted base exists.
+
+Use a unique decision `id`. Supply ID arrays for `supersedes`, `invalidates` and `dependsOn`. Supply dates or zoned ISO timestamps for `validFrom` and `validUntil`. In hand-written ADR frontmatter, use one comma-separated line per relation. Reference an ADR without an ID by its repository-relative path.
 
 ## Examples
 

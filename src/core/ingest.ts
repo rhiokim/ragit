@@ -6,6 +6,7 @@ import { buildArtifactIndexData, planPendingArtifactBindings } from "./artifacts
 import { chunkSections, parseSections } from "./chunk.js";
 import { CONFIG_PATH, defaultConfig, loadConfig } from "./config.js";
 import { validateKnownDoc } from "./doc-authority.js";
+import { indexDecision } from "./decision-policy.js";
 import { detectDocType } from "./docType.js";
 import { RagitOperationalError } from "./errors.js";
 import { appendLedgerEvent } from "./event-ledger.js";
@@ -555,6 +556,7 @@ const runIngestUnlocked = async (
       versionId,
       path: repoPath,
       docType: detection.docType,
+      ...(detection.docType === "adr" ? { decision: indexDecision(detection.frontmatter, maskedContent.text) } : {}),
       commitSha: headSha,
       hash,
       sections,

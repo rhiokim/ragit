@@ -43,6 +43,9 @@ pnpm ragit memory promote --input <path|-> \
   "promotionCandidates": [
     {
       "kind": "decision",
+      "id": "auth-refresh-v2",
+      "supersedes": ["auth-refresh-v1"],
+      "validFrom": "2026-06-01",
       "title": "Keep refresh handling outside manifest mutation",
       "summary": "Separates active auth refresh logic from snapshot writes.",
       "context": "Auth migration",
@@ -55,6 +58,8 @@ pnpm ragit memory promote --input <path|-> \
 - JSON 출력에는 `createdFiles`, `plannedFiles`, `sourceHeadSha`, `ingested`, `dryRun`, `warnings`가 포함됩니다.
 - `--dry-run`은 어떤 문서 파일이 생성될지를 사전에 보여줍니다.
 - Promote는 `ingested: false`를 보고합니다. Apply가 성공하면 생성 문서를 커밋하고, 첫 snapshot이면 `ragit ingest --all`, trusted base가 있으면 지원되는 증분 ingest를 실행하라는 warning을 반환합니다.
+
+결정의 `id`는 고유하게 유지하세요. `supersedes`, `invalidates`, `dependsOn`에는 ID 배열을, `validFrom`, `validUntil`에는 날짜 또는 시간대가 있는 ISO 시각을 씁니다. ADR을 직접 작성한다면 각 관계를 한 줄에 쉼표로 구분합니다. ID가 없는 ADR은 저장소 상대 경로로 참조합니다.
 
 ## 대표 사용 예시
 

@@ -1,9 +1,10 @@
+import type { DecisionPolicy } from "./decision-policy.js";
 import { AdmissionSummary, RedactionSummary, RetrievalHit } from "./types.js";
 import type { SnapshotMetadata } from "./snapshot.js";
 
 export type MemoryOpenLoopStatus = "open" | "blocked" | "in_progress" | "closed";
 
-export interface MemoryDecision {
+export interface MemoryDecision extends DecisionPolicy {
   id: string;
   title: string;
   summary: string;
@@ -30,7 +31,7 @@ interface PromotionCandidateBase {
   tags?: string[];
 }
 
-export interface DecisionPromotionCandidate extends PromotionCandidateBase {
+export interface DecisionPromotionCandidate extends PromotionCandidateBase, DecisionPolicy {
   kind: "decision";
   context?: string;
   decision?: string;
@@ -117,6 +118,7 @@ export interface OpenLoopRegistry {
 }
 
 export interface RecallPacket {
+  budget: import("./recall-budget.js").RecallBudget;
   goal: string;
   summary: string | null;
   constraints: string[];

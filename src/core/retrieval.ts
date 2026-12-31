@@ -3,6 +3,8 @@ import { cp, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { loadRecallArtifacts, pathForArtifact } from "./artifacts.js";
+import { resolveDecisions } from "./decision-policy.js";
+import type { WorkingMemoryState } from "./memoryTypes.js";
 import { loadConfig } from "./config.js";
 import { isRagitOperationalError, RagitOperationalError, type RagitErrorCode } from "./errors.js";
 import {
@@ -97,6 +99,7 @@ export interface QueryResult {
 }
 
 export interface UnifiedArtifactRetrievalOptions {
+  loadWorkingState?: (head: string | null, warnings: string[]) => Promise<WorkingMemoryState | null>;
   mode: "recall";
   goal?: string;
 }
@@ -122,6 +125,7 @@ export const READ_ONLY_RETRIEVAL_POLICY: Readonly<RetrievalExecutionPolicy> = {
 };
 
 export interface UnifiedRetrievalResult {
+  recall?: { working: WorkingMemoryState | null; decisions: ReturnType<typeof resolveDecisions> };
   snapshotSha: string | null;
   snapshot: SnapshotMetadata;
   hits: RetrievalHit[];
@@ -450,6 +454,7 @@ const buildSnapshotHits = async (
   alpha: number,
   topK: number,
   scope: RetrievalScope,
+  excluded?: ReadonlySet<string>,
 ): Promise<RetrievalHit[]> => {
   const { ids: manifestChunkIds, scopeById } = resolveChunkIdsForScope(snapshot, scope);
   const compatible = commitCompatibility(cwd, snapshot.commitSha);
@@ -469,7 +474,7 @@ const buildSnapshotHits = async (
   // Filter before top-K. Other versions of a path (or other scopes in one
   // version) must never take a slot from a chunk in this snapshot.
   const references = new Map(snapshot.chunks.map((chunk) => [chunk.id, chunk]));
-  const documentVersions = new Set(snapshot.docs.map((doc) => doc.versionId));
+  const documentVersions = new Set(snapshot.docs.filter((doc) => !excluded?.has(doc.path)).map((doc) => doc.versionId));
   const scopedIds = manifestChunkIds.filter((id) => {
     const reference = references.get(id);
     if (!reference) return false;
@@ -623,6 +628,14 @@ export const runUnifiedRetrieval = async (cwd: string, request: UnifiedRetrieval
       };
     }
     const hits: RetrievalHit[] = [];
+    let recall: UnifiedRetrievalResult["recall"];
+    if (request.artifactOptions?.loadWorkingState) {
+      const working = await request.artifactOptions.loadWorkingState(snapshot.resolvedSha, warnings);
+      const decisions = resolveDecisions(config, selection?.manifest.docs ?? [], working?.decisions ?? [], Date.now());
+      warnings.push(...decisions.warnings);
+      recall = { working, decisions };
+    }
+
     if (selection !== null && store !== null && semanticContext !== null) {
       hits.push(
         ...(await buildSnapshotHits(
@@ -634,6 +647,7 @@ export const runUnifiedRetrieval = async (cwd: string, request: UnifiedRetrieval
           config.retrieval.alpha,
           topK,
           request.scope ?? "durable",
+          recall?.decisions.excluded,
         )),
       );
     }
@@ -670,6 +684,7 @@ export const runUnifiedRetrieval = async (cwd: string, request: UnifiedRetrieval
     return {
       snapshotSha,
       snapshot,
+      recall,
       hits: sanitizedHits.value,
       warnings,
       redactionSummary: mergeRedactionSummaries(sanitizedQuery.summary, sanitizedHits.summary),
