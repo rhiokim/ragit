@@ -813,7 +813,7 @@ const COMMAND_SPECS: CommandDescribeSpec[] = [
     mutating: false,
     supportsDryRun: false,
     supportsRawJsonInput: true,
-    outputSchemaSummary: ["goal", "summary", "handoff", "sessionIntegrity", "evidence", "decisionReview", "serializedBytes", "latestSessionId", "sourceHeadSha", "budget", "snapshot", "constraints", "openLoops", "relatedDecisions", "retrievedHits", "nextActions", "redactionSummary"],
+    outputSchemaSummary: ["goal", "summary", "handoff", "sessionFreshness", "sessionIntegrity", "evidence", "decisionReview", "serializedBytes", "latestSessionId", "sourceHeadSha", "budget", "snapshot", "constraints", "openLoops", "relatedDecisions", "retrievedHits", "nextActions", "redactionSummary"],
     arguments: [{ name: "goal", type: "string", required: false, description: "--input을 사용하지 않을 때 필요한 목표" }],
     options: [
       { name: "--input", type: "path", description: "goal, sessionId, budget, maxBytes, evidence를 받는 JSON 파일 또는 -" },

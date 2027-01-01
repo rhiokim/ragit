@@ -160,6 +160,7 @@ export interface RecallPacket {
     retired: string[];
   };
   evidence: import("./commandInputs.js").EvidenceBaseline & { links?: LinkSummary; changes: ("head" | "scope" | "candidates")[] };
+  sessionFreshness: "current" | "historical" | "unavailable" | "none";
   sessionIntegrity: "verified" | "legacy" | "none";
   budget: import("./recall-budget.js").RecallBudget;
   goal: string;
