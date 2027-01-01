@@ -4,8 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { loadRecallArtifacts, pathForArtifact } from "./artifacts.js";
 import type { ReviewIndex } from "./event-ledger.js";
-import { requiredDecisions } from "./handoff-decisions.js";
-import { resolveDecisions } from "./decision-policy.js";
+import { requiredDecisions, resolveSnapshotDecisions } from "./handoff-decisions.js";
 import type { LinkSummary, WorkingMemoryState } from "./memoryTypes.js";
 import { loadConfig, loadConfigOrDefault } from "./config.js";
 import { isRagitOperationalError, RagitOperationalError, type RagitErrorCode } from "./errors.js";
@@ -134,7 +133,7 @@ export interface UnifiedRetrievalResult {
     links?: LinkSummary;
     scope: "session" | "goal";
     working: WorkingMemoryState | null;
-    decisions: ReturnType<typeof resolveDecisions>;
+    decisions: Awaited<ReturnType<typeof resolveSnapshotDecisions>>;
     required?: Awaited<ReturnType<typeof requiredDecisions>>;
   };
   snapshotSha: string | null;
@@ -604,7 +603,7 @@ export const runUnifiedRetrieval = async (cwd: string, request: UnifiedRetrieval
   let recall: UnifiedRetrievalResult["recall"];
   if (request.artifactOptions?.loadWorkingState) {
     const working = await request.artifactOptions.loadWorkingState(snapshot.resolvedSha, warnings);
-    const decisions = resolveDecisions(config, selection?.manifest.docs ?? [], working?.decisions ?? [], Date.now());
+    const decisions = await resolveSnapshotDecisions(retrievalRoot, config, selection?.manifest, working?.decisions ?? [], Date.now());
     warnings.push(...decisions.warnings);
     // Explicit selection is always isolated. Automatic selection follows the
     // linked session when present and otherwise retains goal-level observations.

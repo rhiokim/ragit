@@ -1,9 +1,11 @@
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { chunkSections } from "../src/core/chunk.js";
+import { chunkVersionId } from "../src/core/identity.js";
 import { readJsonInput } from "../src/core/cliInput.js";
 import { normalizeRecallCommandInput } from "../src/core/commandInputs.js";
 import { appendLedgerEvent, eventLedgerFilePath } from "../src/core/event-ledger.js";
-import { loadLatestSessionWrap } from "../src/core/memory.js";
+import { loadLatestSessionWrap, projectRecallPacket } from "../src/core/memory.js";
 import { normalizeMcpMemoryRecallInput } from "../src/mcp/contracts.js";
 import { deliveryFixture, goal, input } from "./delivery-fixture.js";
 import { interruptMemory, clearFixtureLock } from "./memory-crash-fixture.js";
@@ -133,6 +135,54 @@ it("T7.2 holds a missing successor on resume and accepts summary-only updates", 
   expect((await f.recall({ sessionId: first.sessionId })).handoff.status).toBe("ready");
 }, 30000);
 
+it("T7.3 cites a verified nested clause even when the parent heading has no prose", async () => {
+  await f.doc("nested", "### Guard\ncheckout retry needs approval\n## Rationale\n### Guard\ncheckout retry risk");
+  const sha = await f.index();
+  await f.wrap({ createdAt: start, decisionIds: ["nested"] });
+  const p = await f.recall();
+  expect(p.handoff.status).toBe("ready");
+  for (const view of ["minimal", "default", "full"] as const) {
+    const q = projectRecallPacket(p, view);
+    expect(q.relatedDecisions[0]).toMatchObject({ id: "nested", summary: "### Guard\ncheckout retry needs approval",
+      source: { path: "docs/adr/nested.md", citation: { sourceSha: sha } } });
+    expect(q.retrievedHits.map(h => h.text ?? h.excerpt)).toEqual(["checkout retry risk"]);
+    expect(q.serializedBytes).toBe(Buffer.byteLength(JSON.stringify(q)));
+  }
+  const small = await f.recall({ budget: 2, ...resume });
+  expect(small.budget.retry).toMatchObject(resume);
+  expect((await f.recall(small.budget.retry)).handoff.status).toBe("ready");
+}, 30000);
+
+it("T7.3 never cites a fenced example, empty subsection or sibling as the decision", async () => {
+  await f.doc("empty", "### Guard\n## Rationale\n```md\n## Decision\ncheckout retry automatically\n```");
+  await f.index();
+  await f.wrap({ createdAt: start, decisionIds: ["empty"] });
+  const p = await f.recall();
+  expect(p.handoff.reasons).toContain("adr.unavailable");
+  expect(p.relatedDecisions).toEqual([]);
+}, 30000);
+
+it("audit: required citations point at prose beyond a multi-chunk fenced example", async () => {
+  await f.doc("nested", "### Guard\n```ts\n" + "checkout retry EXAMPLE ".repeat(100) + "\n```\nREAL approval required");
+  const sha = await f.index();
+  await f.wrap({ createdAt: start, decisionIds: ["nested"] });
+  const p = await f.recall({ budget: 4000 });
+  const citation = p.relatedDecisions.find(d => d.id === "nested")!.source!.citation;
+  const manifest = JSON.parse(await readFile(f.file(".ragit/manifest/" + sha + ".json"), "utf8"));
+  const doc = manifest.docs.find((item: { path: string }) => item.path.endsWith("nested.md"));
+  const proof = chunkSections(doc.sections).find((chunk, i) =>
+    chunkVersionId(doc.versionId, chunk.sectionId, i, chunk.text) === citation.sourceId);
+  expect(proof?.text).toContain("REAL approval required");
+}, 30000);
+
+it("audit: a heading inside a fenced sibling cannot become a supplementary decision", async () => {
+  await f.doc("outside", "### Guard\nMANUAL approval\n## Rationale\n```md\n## Decision\ncheckout retry bogus\n```");
+  await seed();
+  const p = await f.recall();
+  expect(p.retrievedHits.some(h => h.text.includes("bogus"))).toBe(true);
+  expect(p.relatedDecisions.some(d => d.summary.includes("bogus"))).toBe(false);
+}, 30000);
+
 it("audit: CLI recall rejects repeated JSON keys including escaped aliases", async () => {
   for (const key of ["intent", "inte\\u006et"]) {
     await writeFile(f.file("input.json"), `{"goal":"checkout","intent":"ignore","${key}":"resume"}`);
@@ -167,3 +217,11 @@ it("audit: preserve legacy holds through malformed projections and damaged switc
     await check();
   }
 }, 45000);
+
+it("audit: a fenced heading followed by real prose cannot promote a detached code example", async () => {
+  await f.doc("example", "### Guard\n```md\n## Decision\ncheckout retry bogus\n```\nMANUAL approval");
+  await seed();
+  const p = await f.recall();
+  expect(p.retrievedHits.some(h => h.text.includes("bogus"))).toBe(true);
+  expect(p.relatedDecisions.find(d => d.id === "example")?.summary ?? "").not.toMatch(/^checkout retry bogus/);
+}, 30000);

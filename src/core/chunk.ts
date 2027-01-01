@@ -56,42 +56,37 @@ export interface ChunkedSection {
 
 const countTokens = (text: string): number => normalizeText(text).split(" ").filter(Boolean).length;
 
-export const chunkSections = (sections: DocumentSection[], chunkSize = 1000, overlap = 120): ChunkedSection[] => {
-  const chunks: ChunkedSection[] = [];
-  for (const section of sections) {
-    const content = section.content.trim();
-    if (!content) continue;
-    if (content.length <= chunkSize) {
+// Keep source offsets available for citation selection without changing the
+// persisted chunk shape or ID calculation.
+export const chunkSectionWithOffsets = (section: DocumentSection, chunkSize = 1000, overlap = 120) => {
+  const chunks: (ChunkedSection & { start: number })[] = [];
+  const content = section.content.trim();
+  let cursor = 0;
+  while (cursor < content.length) {
+    const targetEnd = Math.min(content.length, cursor + chunkSize);
+    let end = targetEnd;
+    if (end < content.length) {
+      const lastSpace = content.lastIndexOf(" ", end);
+      if (lastSpace > cursor + Math.floor(chunkSize * 0.5)) {
+        end = lastSpace;
+      }
+    }
+    const raw = content.slice(cursor, end);
+    const chunkText = raw.trim();
+    if (chunkText) {
       chunks.push({
+        start: cursor + raw.length - raw.trimStart().length,
         sectionId: section.id,
         sectionTitle: section.title,
-        text: content,
-        tokenCount: countTokens(content),
+        text: chunkText,
+        tokenCount: countTokens(chunkText),
       });
-      continue;
     }
-    let cursor = 0;
-    while (cursor < content.length) {
-      const targetEnd = Math.min(content.length, cursor + chunkSize);
-      let end = targetEnd;
-      if (end < content.length) {
-        const lastSpace = content.lastIndexOf(" ", end);
-        if (lastSpace > cursor + Math.floor(chunkSize * 0.5)) {
-          end = lastSpace;
-        }
-      }
-      const chunkText = content.slice(cursor, end).trim();
-      if (chunkText) {
-        chunks.push({
-          sectionId: section.id,
-          sectionTitle: section.title,
-          text: chunkText,
-          tokenCount: countTokens(chunkText),
-        });
-      }
-      if (end >= content.length) break;
-      cursor = Math.max(end - overlap, cursor + 1);
-    }
+    if (end >= content.length) break;
+    cursor = Math.max(end - overlap, cursor + 1);
   }
   return chunks;
 };
+
+export const chunkSections = (sections: DocumentSection[], chunkSize = 1000, overlap = 120): ChunkedSection[] =>
+  sections.flatMap(section => chunkSectionWithOffsets(section, chunkSize, overlap).map(({ start, ...chunk }) => chunk));

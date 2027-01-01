@@ -4,16 +4,18 @@ import { isDeepStrictEqual } from "node:util";
 import { detectDocType } from "./docType.js";
 import { readCommittedDocument } from "./git.js";
 import { sanitizeKnowledgeText } from "./security.js";
-import { chunkSections, parseSections } from "./chunk.js";
+import { chunkSectionWithOffsets, parseSections } from "./chunk.js";
 import { chunkVersionId, documentIdFromPath, documentVersionId } from "./identity.js";
 import { buildRetrievalCitation } from "./retrieval-explanation.js";
 import { indexDecision, isDecisionSection, resolveDecisions } from "./decision-policy.js";
 import { isRagitOperationalError } from "./errors.js";
 import { loadSnapshotManifestIfExists } from "./manifest.js";
 import type { DecisionRef, MemoryDecision, RecallPacket, SessionWrapRecord, WorkingMemoryState } from "./memoryTypes.js";
-import type { RagitConfig, SnapshotManifest } from "./types.js";
+import type { DocumentRecord, RagitConfig, SnapshotManifest } from "./types.js";
 
-type Decisions = ReturnType<typeof resolveDecisions>;
+type Decisions = ReturnType<typeof resolveDecisions> & {
+  verified: Map<string, VerifiedBody>;
+};
 
 export const activeRefs = (decisions: Decisions): DecisionRef[] =>
   [...decisions.indexed].flatMap(([path, node]) =>
@@ -32,7 +34,7 @@ const sourceDecisions = async (cwd: string, config: RagitConfig, record: SourceS
   } catch (error) {
     if (!isRagitOperationalError(error)) throw error;
   }
-  const resolved = resolveDecisions(config, manifest?.docs ?? [], record.decisions, evaluatedAt);
+  const resolved = await resolveSnapshotDecisions(cwd, config, manifest, record.decisions, evaluatedAt);
   return { resolved, refs: manifest ? activeRefs(resolved) : null };
 };
 
@@ -152,6 +154,8 @@ const decisionText = (body: string) => {
   const lines: string[] = [];
   // parseSections numbers nonempty sections, including headings in code fences.
   const covered = new Set<number>();
+  const prose = new Map<number, number>();
+  let offset = 0;
   let section = -1;
   let hasContent = false;
   let level = 0;
@@ -164,10 +168,16 @@ const decisionText = (body: string) => {
     }
     const rawHeading = line.match(/^(#{1,6})\s+(.+)$/);
     if (rawHeading) hasContent = false;
-    else if (!hasContent && line.trim()) {
-      hasContent = true;
-      section++;
-      if (level) covered.add(section);
+    else if (hasContent || line.trim()) {
+      const indent = line.length - line.trimStart().length;
+      if (!hasContent) {
+        hasContent = true;
+        section++;
+        offset = -indent;
+        if (level) covered.add(section);
+      }
+      if (level && !marker && !fence && line.trim() && !prose.has(section)) prose.set(section, offset + indent);
+      offset += line.length + 1;
     }
     const heading = !fence && rawHeading;
     if (heading && (!level || heading[1].length <= level)) {
@@ -175,7 +185,56 @@ const decisionText = (body: string) => {
       if (level && lines.length) lines.push("");
     } else if (level) lines.push(line);
   }
-  return { summary: lines.join("\n").trim(), covered };
+  return { summary: lines.join("\n").trim(), covered, prose };
+};
+
+const verifiedDecisionBody = async (cwd: string, sha: string, doc: DocumentRecord) => {
+  const raw = await readCommittedDocument(cwd, sha, doc.path);
+  if (raw === null || createHash("sha256").update(raw).digest("hex") !== doc.hash) return;
+  const masked = sanitizeKnowledgeText(raw, "ingest.document", doc.path);
+  const detected = detectDocType(path.resolve(cwd, doc.path), masked.text, cwd);
+  const policy = indexDecision(detected.frontmatter, masked.text);
+  if (!isDeepStrictEqual(parseSections(detected.body), doc.sections) ||
+      !isDeepStrictEqual(policy, { id: undefined, ...doc.decision })) return;
+  const { summary, covered, prose } = decisionText(detected.body);
+  if (!prose.size) return;
+  const chunks = doc.sections.flatMap((section, i) => {
+    const offset = prose.get(i);
+    return chunkSectionWithOffsets(section).map(chunk => ({
+      ...chunk, covered: covered.has(i),
+      citesProse: offset !== undefined && offset >= chunk.start && offset < chunk.start + chunk.text.length,
+    }));
+  });
+  const keys = chunks.map((chunk, i) => chunkVersionId(doc.versionId, chunk.sectionId, i, chunk.text));
+  const citations = new Set(keys.filter((_, i) => chunks[i].citesProse));
+  if (!citations.size) return;
+  return { summary, chunks, keys, citations };
+};
+
+type VerifiedBody = NonNullable<Awaited<ReturnType<typeof verifiedDecisionBody>>>;
+
+// The section index omits empty headings and can parse fenced examples as
+// headings. Resolve ambiguous ADRs against the same immutable blob at both
+// baseline capture and recall. Reuse that verification for required decisions.
+export const resolveSnapshotDecisions = async (cwd: string, config: RagitConfig,
+  snapshot: SnapshotManifest | null | undefined, working: MemoryDecision[], now: number): Promise<Decisions> => {
+  const eligible = new Set<string>();
+  const verified = new Map<string, VerifiedBody>();
+  if (snapshot) for (const doc of snapshot.docs) {
+    if (doc.docType !== "adr") continue;
+    const direct = doc.sections.some(section => isDecisionSection(section.title));
+    if (direct && !doc.sections.some(section => /^ {0,3}(?:```|~~~)/m.test(section.content))) {
+      eligible.add(doc.path);
+      continue;
+    }
+    if (!direct && !doc.sections.some(section => section.level > 1)) continue;
+    const body = await verifiedDecisionBody(cwd, snapshot.commitSha, doc);
+    if (body) {
+      eligible.add(doc.path);
+      verified.set(doc.path, body);
+    }
+  }
+  return { ...resolveDecisions(config, snapshot?.docs ?? [], working, now, eligible), verified };
 };
 
 // Ranking is only for supplementary hits. A required decision can span many
@@ -209,20 +268,11 @@ export const requiredDecisions = async (cwd: string, working: WorkingMemoryState
         doc.versionId !== documentVersionId(doc.id, doc.commitSha, doc.hash)) continue;
     // Recheck policy and hierarchy against the receiver commit. A manifest
     // edit must not be able to drop dependencies or demote an exception.
-    const raw = await readCommittedDocument(cwd, snapshot.commitSha, doc.path);
-    if (raw === null || createHash("sha256").update(raw).digest("hex") !== doc.hash) continue;
-    const masked = sanitizeKnowledgeText(raw, "ingest.document", doc.path);
-    const detected = detectDocType(path.resolve(cwd, doc.path), masked.text, cwd);
-    const policy = indexDecision(detected.frontmatter, masked.text);
-    if (!isDeepStrictEqual(parseSections(detected.body), doc.sections) ||
-        !isDeepStrictEqual(policy, { id: undefined, ...doc.decision })) continue;
-    const { summary, covered } = decisionText(detected.body);
-    if (!summary) continue;
-    const chunks = doc.sections.flatMap((section, i) =>
-      chunkSections([section]).map(chunk => ({ ...chunk, covered: covered.has(i) })));
-    const keys = chunks.map((chunk, i) => chunkVersionId(doc.versionId, chunk.sectionId, i, chunk.text));
+    const body = decisions.verified.get(doc.path) ?? await verifiedDecisionBody(cwd, snapshot.commitSha, doc);
+    if (!body) continue;
+    const { summary, chunks, keys } = body;
     if (keys.length !== ids.size || !keys.every(id => ids.has(id))) continue;
-    const first = chunks.findIndex(chunk => isDecisionSection(chunk.sectionTitle));
+    const first = chunks.findIndex(chunk => chunk.citesProse);
     if (first < 0) continue;
     chunks.forEach((chunk, i) => {
       if (chunk.covered) coveredChunks.set(keys[i], doc.versionId);
