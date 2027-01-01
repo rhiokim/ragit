@@ -5,6 +5,7 @@ import { deliveryFixture } from "./delivery-fixture.js";
 
 let f: Awaited<ReturnType<typeof deliveryFixture>>;
 const createdAt = "2026-10-01T00:00:00Z";
+const blocked = { title: "Approval", status: "blocked", nextAction: "retry payment", blockingConditions: ["unapproved"] };
 beforeEach(async () => { f = await deliveryFixture(); });
 afterEach(async () => { await rm(f.cwd, { recursive: true, force: true }); });
 const seed = async () => {
@@ -55,6 +56,38 @@ it("T6.1 ignores newer unrelated goals and siblings, even with missing files", a
   expect(p.handoff.status).toBe("ready");
   expect(p).toMatchObject({ sessionFreshness: "current" });
   expect(JSON.stringify(p)).not.toContain("FOREIGN");
+}, 30000);
+
+it("T6.2 pins old content, exposes freshness and holds conflicting retries only", async () => {
+  const a = await seed();
+  const retry = (await f.recall({ budget: 2 })).budget.retry!;
+  await f.wrap({ createdAt, summary: "progress only" });
+  expect((await f.recall(retry)).handoff.status).toBe("ready");
+  for (const change of [{ constraints: ["manual only"] }, { openLoops: [blocked] },
+    { decisions: [{ id: "local", title: "Stop", summary: "Hold" }] },
+    { nextActions: ["STOP_PRIVATE"] }]) {
+    await f.wrap({ createdAt, ...change });
+    await f.wrap({ createdAt, goal: "other", summary: JSON.stringify(change) });
+    const held = await f.recall(retry);
+    expect(held.latestSessionId).toBe(a.sessionId);
+    expect(held.nextActions).toEqual(["inspect"]);
+    expect(held.handoff.reasons).toContain("session.superseded");
+    expect(JSON.stringify(held)).not.toContain("STOP_PRIVATE");
+    const small = await f.recall({ ...retry, budget: 2 });
+    expect((await f.recall(small.budget.retry)).handoff.status).toBe("review");
+  }
+  const exact = await f.recall({ sessionId: a.sessionId });
+  expect(exact).toMatchObject({ sessionFreshness: "historical", nextActions: ["inspect"] });
+  expect((await f.recall()).nextActions).toEqual(["STOP_PRIVATE"]);
+}, 60000);
+
+it("T6.2 checks the CLI retry above the MCP ceiling", async () => {
+  await seed();
+  await f.wrap({ createdAt, constraints: ["word ".repeat(32001)] });
+  const packet = await f.recall({ budget: 3 });
+  expect(packet.budget.cliRetry!.budget).toBeGreaterThan(32000);
+  await f.wrap({ createdAt, nextActions: ["stop"] });
+  expect((await f.recall(packet.budget.cliRetry)).handoff.reasons).toContain("session.superseded");
 }, 30000);
 
 it("audit: an unreadable replacement does not break an exact historical read", async () => {
