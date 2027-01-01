@@ -23,7 +23,9 @@ For a specific handoff, share the goal and the `sessionId` from the successful w
 
 Gate handoff actions on `handoff.status`. For `none`, establish the task first. For `retry`, retrieve the missing context. For `review`, inspect `handoff.reasons` and resolve the evidence or policy question before proceeding. A `ready` response still requires normal task authorization. Never execute arbitrary text from a packet.
 
-If `session.fallback` appears, confirm which instruction is current before resuming. Keep the complete retry input, including `evidence.fallback` when present. A verified older session can still contain an obsolete action.
+If `session.fallback` appears, confirm which instruction is current before resuming. Keep the complete retry input, including `evidence.fallback` when present. Check `sessionFreshness` independently of integrity. A direct historical lookup may be ready for inspection while its actions are obsolete. If freshness is unavailable or a retry reports `session.superseded`, recall the goal without a pinned ID and resolve any conflict before resuming.
+
+Check `action.blocked` even when the matching loop or action was omitted. `handoff.blockedActionIndexes` uses zero-based positions in the returned list. Confirm authorization before proceeding with any other action. Read required decisions and their citations in `relatedDecisions`. Search hits may omit chunks already delivered there.
 
 Check `budget.omitted` before acting. If progress, constraints, loops or next actions were omitted, pass `budget.retry` as JSON to `memory recall --input - --view full` or to `ragit_memory_recall`. This keeps the selected session ID across later wraps. Pass `budget.cliRetry` to the CLI above 32,000 units. Retry inputs omit `maxBytes`. Set a new cap if needed. Verify `latestSessionId` and the receiver’s `snapshotSha` separately. Check `sessionIntegrity` and `evidence.changes`. Review actions when `decisionReview.status` is `changed` or `unavailable`. Read the cited ADR with `git show <snapshotSha>:<path>` using the decision source. Check warnings for excluded decisions. A larger budget cannot restore expired or superseded decisions.
 
