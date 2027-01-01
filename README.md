@@ -338,7 +338,11 @@ New wraps return `sessionDigest` for the masked file. Check `sessionIntegrity` b
 
 Check `handoff.status` before using `nextActions`. A `retry` means essential content did not fit. A `review` requires checking `handoff.reasons` even if a retry is available. A `ready` packet passed the local checks and still requires the receiver's normal authorization. A `none` packet has no selected session. Recall never runs an action.
 
-If automatic recall falls back from a broken matching checkpoint, `session.fallback` requires review even on retry. Verify the latest instruction before resuming. Decision summaries keep their complete text in each view. Required indexed decisions and dependencies are selected independently of search rank.
+If automatic recall falls back from a broken matching checkpoint, `session.fallback` requires review even on retry. This also applies after switching goals. Send the complete `budget.retry` or `budget.cliRetry` input. If a newer instruction conflicts, the retry keeps the original ID and reports `session.superseded`. A direct lookup by ID can return `ready` with `sessionFreshness: historical`. Confirm the current instruction before resuming.
+
+A blocked loop matching a proposed action after whitespace normalization triggers `action.blocked`. Matching is case-sensitive. `handoff.blockedActionIndexes` lists zero-based positions in the returned actions when present. The review remains in force if the budget hides the conflict.
+
+A required decision and the same fully covered search chunks share a single budget charge. Read its citation in `relatedDecisions[].source`. Decision summaries keep their complete text in each view. Required indexed decisions and dependencies are selected independently of search rank.
 
 Use optional `decisionIds` in the wrap input to identify the indexed ADRs needed by this task. Without explicit links, recall compares repository-wide decisions. `artifactRefs` pins local evidence. Check `evidence.links` for changed, missing or retired records before relying on a citation.
 
@@ -348,7 +352,7 @@ For an exact handoff in a shared checkout, give the receiving agent the goal and
 
 Automatic recall skips malformed records with a warning and keeps the goal and ancestry checks. If there is no compatible checkpoint, inspect the warnings and snapshot evidence before resuming. A named session request never silently switches to another checkpoint.
 
-Run `pnpm benchmark:handoff:verify` to check [handoff accuracy, isolation and context size](benchmarks/handoff/v1/README.md), [CLI-to-MCP task completion](benchmarks/handoff/v2/README.md), [commit-bound evidence](benchmarks/handoff/v3/README.md), [receiver outcomes](benchmarks/handoff/v4/README.md) and [multi-session delivery](benchmarks/handoff/v5/README.md) offline.
+Run `pnpm benchmark:handoff:verify` to check [handoff accuracy, isolation and context size](benchmarks/handoff/v1/README.md), [CLI-to-MCP task completion](benchmarks/handoff/v2/README.md), [commit-bound evidence](benchmarks/handoff/v3/README.md), [receiver outcomes](benchmarks/handoff/v4/README.md), [multi-session delivery](benchmarks/handoff/v5/README.md) and [instruction changes between reads](benchmarks/handoff/v6/README.md) offline.
 
 ### Recovering an interrupted memory write
 
