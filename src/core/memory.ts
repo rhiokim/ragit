@@ -374,14 +374,18 @@ const createSessionId = async (
     .update(JSON.stringify({ ...payload, createdAt, sourceHeadSha }))
     .digest("hex").slice(0, 24);
   const existing = (await sessionFilesNewestFirst(directory)).filter((name) => name.startsWith(`${timestamp}-`) && /^\d{8,}-(?:v3-)?[a-f0-9]{24}\.json$/.test(name.slice(timestamp.length + 1)));
+  let last = existing.length ? Number(existing[0].split("-")[2]) : 0;
   for (const id of events.keys()) {
-    if (id.startsWith(timestamp + "-") && id.endsWith("-" + digest) && !existing.includes(id + ".json")) {
+    if (!id.startsWith(timestamp + "-")) continue;
+    if (verifiedId.test(id)) last = Math.max(last, Number(id.split("-")[2]));
+    if (id.endsWith("-" + digest) && !existing.includes(id + ".json")) {
       throw new Error("완료된 세션 파일이 없어 재시도할 수 없습니다.");
     }
   }
   const retry = existing.find((name) => name.endsWith(`-${digest}.json`));
   if (retry) return retry.slice(0, -5);
-  const ordinal = existing.length ? Number(existing[0].split("-")[2]) + 1 : 1;
+  const ordinal = last + 1;
+  if (!Number.isSafeInteger(ordinal)) throw new Error("세션 순번 범위를 초과했습니다.");
   return `${timestamp}-${String(ordinal).padStart(8, "0")}-v3-${digest}`;
 };
 
@@ -391,17 +395,23 @@ const verifiedId = /^(\d{4})(\d\d)(\d\d)T\d{6}Z-\d{3}-\d{8,}-v3-[a-f0-9]{24}$/;
 
 type WrapEvents = Awaited<ReturnType<typeof readWrapEvents>>;
 
-const sessionVerifier = (cwd: string, events?: WrapEvents, reviews?: ReviewIndex) => {
+interface SessionLedger {
+  events?: WrapEvents;
+  files?: string[];
+  reviews?: ReviewIndex;
+}
+
+const sessionVerifier = (cwd: string, ledger: SessionLedger = {}) => {
   return async (id: string, bytes: Buffer, file: string) => {
     if (!verifiedId.test(id)) return !id.includes("-v3-");
-    events ??= await readWrapEvents(cwd, reviews);
-    const event = events.get(id);
-    if (!event || event.contentHash !== sessionDigest(bytes)) return false;
+    ledger.events ??= await readWrapEvents(cwd, ledger.reviews);
+    const event = ledger.events.get(id);
+    if (!event?.proof || event.proof.contentHash !== sessionDigest(bytes)) return false;
     try {
       const record: SessionWrapRecord = JSON.parse(bytes.toString("utf8"));
-      return record.createdAt === event.recordedAt && record.sourceHeadSha === event.sourceHeadSha &&
-        event.output === toRepoPath(cwd, file) &&
-        sessionDigest(JSON.stringify([...new Set(record.nextActions)])) === event.actionsHash;
+      return record.createdAt === event.proof.recordedAt && record.sourceHeadSha === event.proof.sourceHeadSha &&
+        event.proof.output === toRepoPath(cwd, file) &&
+        sessionDigest(JSON.stringify([...new Set(record.nextActions)])) === event.proof.actionsHash;
     } catch { return false; }
   };
 };
@@ -497,6 +507,7 @@ export const formatRecallPacket = (packet: RecallPacket, view: CliView = "defaul
     `- evidence_scope: ${projected.evidence.scope}`,
     `- decision_review: ${projected.decisionReview.status}`,
     `- handoff: ${projected.handoff.status} ${projected.handoff.reasons.join(", ")}`.trimEnd(),
+    `- session_freshness: ${projected.sessionFreshness}`,
     `- session_integrity: ${projected.sessionIntegrity}`,
     `- latest_session: ${projected.latestSessionId ?? "none"}`,
     `- snapshot_status: ${projected.snapshot.status}`,
@@ -554,7 +565,7 @@ export const loadWorkingMemoryState = async (cwd: string): Promise<WorkingMemory
   const paths = resolveMemoryPaths(cwd, config);
   await ensureMemoryLayout(paths);
   const before = await pendingSession(cwd);
-  const state = await readCandidate(paths.currentPath, decodeCurrent);
+  const state = await readCandidate("current", paths.currentPath, decodeCurrent);
   const id = state?.latestSessionId;
   if (!id) return state;
   if (id === before) return null;
@@ -577,15 +588,25 @@ export const loadOpenLoopRegistry = async (cwd: string): Promise<OpenLoopRegistr
     ? { latestSessionId: id, updatedAt: record.createdAt, items: toWorkingState(record).openLoops } : null;
 };
 
-const sessionFilesNewestFirst = async (directory: string): Promise<string[]> => {
+const compareSessions = (a: string, b: string) => {
+  const [timeA, msA = "", numberA] = a.split("-");
+  const [timeB, msB = "", numberB] = b.split("-");
+  return timeA.localeCompare(timeB) || msA.localeCompare(msB) ||
+    (Number(numberA) - Number(numberB)) || a.localeCompare(b);
+};
+
+const sessionFiles = async (directory: string): Promise<string[]> => {
   const files = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return [];
     throw error;
   });
+  return files.filter(name => name.endsWith(".json"));
+};
+
+const sessionFilesNewestFirst = async (directory: string): Promise<string[]> => {
   // Legacy names had second precision and a goal hash only.
   const sortKey = (name: string) => name.replace(/Z-([0-9a-f]{8}\.json)$/, "Z-000-00000000-$1");
-  return files.filter((name) => name.endsWith(".json"))
-    .sort((left, right) => sortKey(right).localeCompare(sortKey(left)));
+  return (await sessionFiles(directory)).sort((left, right) => compareSessions(sortKey(right), sortKey(left)));
 };
 
 // Do not pass malformed nested objects from disk through to a caller.
@@ -625,10 +646,15 @@ const decodeCurrent = (value: WorkingMemoryState): WorkingMemoryState => {
   };
 };
 
-const readCandidate = async <T>(file: string, decode: (value: T) => T, warnings?: string[],
+const readCandidate = async <T>(kind: "current" | "session", file: string, decode: (value: T) => T, warnings?: string[],
   verify?: (bytes: Buffer) => Promise<boolean>) => {
   const text = await readFile(file).catch(error => {
     if (error.code === "ENOENT") return null;
+    if (kind === "session" && ["EISDIR", "ELOOP", "EACCES", "EPERM"].includes(error.code)) {
+      const warning = "읽을 수 없는 작업 기록을 제외했습니다.";
+      if (warnings && !warnings.includes(warning)) warnings.push(warning);
+      return null;
+    }
     throw error;
   });
   if (text === null) return null;
@@ -649,7 +675,45 @@ const readCandidate = async <T>(file: string, decode: (value: T) => T, warnings?
 const readSaved = (paths: ResolvedMemoryPaths, id: string, verify: ReturnType<typeof sessionVerifier>, warnings?: string[]) => {
   try { validateRecallSessionId(id); } catch { return null; }
   const file = path.join(paths.sessionDir, id + ".json");
-  return readCandidate<SessionWrapRecord>(file, raw => decodeSession(raw, id), warnings, bytes => verify(id, bytes, file));
+  return readCandidate<SessionWrapRecord>("session", file, raw => decodeSession(raw, id), warnings, bytes => verify(id, bytes, file));
+};
+
+// Session IDs encode UTC milliseconds and a per-millisecond ordinal.
+// Filename enumeration alone cannot reveal a deleted, completed wrap.
+const newerCheckpoint = async (cwd: string, paths: ResolvedMemoryPaths, head: string | null,
+  selected: WorkingMemoryState, ledger: SessionLedger, verify: ReturnType<typeof sessionVerifier>) => {
+  const id = selected.latestSessionId;
+  if (!id || !verifiedId.test(id) || !ledger.events) return;
+  const compatible = commitCompatibility(cwd, head);
+  const goal = normalizeWhitespace(selected.goal);
+  const goalId = createGoalId(goal);
+  const originalId = createGoalId(selected.goal);
+  let latest = id;
+  for (const [candidate, event] of ledger.events) {
+    if (!verifiedId.test(candidate) || compareSessions(candidate, latest) <= 0) continue;
+    for (const route of event.routes) {
+      if (route.normalizedGoalId !== goalId && route.goalId !== goalId && route.goalId !== originalId) continue;
+      if (await compatible(route.sourceHeadSha)) {
+        latest = candidate;
+        break;
+      }
+    }
+  }
+  // A damaged ledger can lose a completed event while its session survives.
+  // An unattested file can only prevent action, never supply instructions.
+  const files = ledger.files ?? await sessionFiles(paths.sessionDir);
+  for (const file of files) {
+    const candidate = file.slice(0, -5);
+    if (ledger.events.get(candidate)?.proof || !verifiedId.test(candidate) || compareSessions(candidate, latest) <= 0) continue;
+    if (candidate === await pendingSession(cwd)) continue;
+    const hint = await readCandidate<SessionWrapRecord>("session", path.join(paths.sessionDir, file),
+      raw => decodeSession(raw, candidate));
+    if (hint && normalizeWhitespace(hint.goal) === goal && await compatible(hint.sourceHeadSha)) return null;
+  }
+  if (latest === id) return;
+  const record = await readSaved(paths, latest, verify);
+  if (!record || normalizeWhitespace(record.goal) !== goal || latest === await pendingSession(cwd)) return null;
+  return toWorkingState(record);
 };
 
 const selectWorkingState = async (
@@ -659,6 +723,7 @@ const selectWorkingState = async (
   head: string | null,
   warnings: string[],
   verify: ReturnType<typeof sessionVerifier>,
+  ledger: SessionLedger,
 ): Promise<WorkingMemoryState | null> => {
   const compatible = commitCompatibility(cwd, head);
   const matches = async (state: Pick<WorkingMemoryState, "goal" | "sourceHeadSha">) =>
@@ -668,7 +733,7 @@ const selectWorkingState = async (
   // The goal and lineage can still identify a failed pointer when the
   // projection's copied payload is malformed. Never use that payload as state.
   let damagedPointer: Pick<WorkingMemoryState, "goal" | "sourceHeadSha"> | undefined;
-  const current = await readCandidate<WorkingMemoryState>(paths.currentPath, raw => {
+  const current = await readCandidate<WorkingMemoryState>("current", paths.currentPath, raw => {
     if (typeof raw?.goal === "string" && (raw.sourceHeadSha === null || typeof raw.sourceHeadSha === "string")) {
       damagedPointer = { goal: raw.goal, sourceHeadSha: raw.sourceHeadSha };
     }
@@ -694,7 +759,8 @@ const selectWorkingState = async (
   } else if (current) {
     warnings.push("요청한 목표 또는 현재 커밋 계보와 일치하지 않는 working memory를 제외했습니다.");
   }
-  for (const name of await sessionFilesNewestFirst(paths.sessionDir)) {
+  ledger.files = await sessionFilesNewestFirst(paths.sessionDir);
+  for (const name of ledger.files) {
     const selected = await choose(path.basename(name, ".json"));
     if (selected) return fallback ? { ...selected, fallback: true } : selected;
   }
@@ -790,7 +856,7 @@ const wrapSession = async (
   let existing: SessionWrapRecord | undefined;
   if (existingBytes) {
     try {
-      if (!await sessionVerifier(cwd, events)(sessionId, existingBytes, sessionPath)) throw new Error();
+      if (!await sessionVerifier(cwd, { events })(sessionId, existingBytes, sessionPath)) throw new Error();
       existing = JSON.parse(existingBytes.toString("utf8"));
       if (!existing) throw new Error();
     } catch {
@@ -941,7 +1007,8 @@ export const recallMemory = async (
   const paths = resolveMemoryPaths(cwd, config);
 
   const reviews: ReviewIndex = new Map();
-  const verify = sessionVerifier(cwd, undefined, reviews);
+  const ledger: SessionLedger = { reviews };
+  const verify = sessionVerifier(cwd, ledger);
   const search = await runUnifiedRetrieval(cwd, {
     query: sanitizedGoal.text,
     topK: config.memory.recall_top_k,
@@ -954,7 +1021,7 @@ export const recallMemory = async (
       goal,
       sessionId,
       loadWorkingState: (head, warnings) => sessionId === undefined
-        ? selectWorkingState(cwd, paths, sanitizedGoal.text, head, warnings, verify)
+        ? selectWorkingState(cwd, paths, sanitizedGoal.text, head, warnings, verify, ledger)
         : selectRequestedSession(cwd, paths, sanitizedGoal.text, head, sessionId, verify),
     },
   });
@@ -962,6 +1029,9 @@ export const recallMemory = async (
   if (!search.recall) throw new Error("Recall 상태를 준비하지 못했습니다.");
   const { working, decisions, scope, links, required } = search.recall;
   const headSha = search.snapshot.resolvedSha;
+  const newer = working ? await newerCheckpoint(cwd, paths, headSha, working, ledger, verify) : undefined;
+  const sessionFreshness = !working ? "none" : newer === null || working.fallback || !verifiedId.test(working.latestSessionId ?? "")
+    ? "unavailable" : newer ? "historical" : "current";
   const currentRefs = search.snapshotSha ? activeRefs(decisions) : null;
   if (working?.decisionBaseline && currentRefs) working.decisionRefs = await restoreDecisionRefs(cwd, config, working);
   const decisionReview = reviewDecisions(working, currentRefs, decisions);
@@ -990,7 +1060,10 @@ export const recallMemory = async (
   const openLoops = working?.openLoops ?? [];
   const relatedDecisions = uniqueBy([...decisions.working, ...required?.items ?? [], ...decisionHits], (item) => item.id);
   const reasons = workingReview(working, decisions);
-  if (working && (working.fallback || baseline?.fallback)) reasons.push("session.fallback");
+  if (working && (working.fallback || baseline?.fallback || (sessionId === undefined && newer !== undefined) ||
+      (baseline && newer === null))) {
+    reasons.push("session.fallback");
+  }
   for (const state of Object.keys(links ?? {})) {
     if (state !== "verified" && state !== "reviewed") reasons.push("link." + state);
   }
@@ -1000,6 +1073,7 @@ export const recallMemory = async (
     handoff: { status: !working ? "none" : reasons.length ? "review" : "ready", reasons },
     decisionReview,
     evidence: { scope, headSha, fingerprint, changes, links },
+    sessionFreshness,
     sessionIntegrity: !working ? "none" : verifiedId.test(working.latestSessionId ?? "") ? "verified" : "legacy",
     goal: sanitizedGoal.text,
     summary: working?.summary ?? null,

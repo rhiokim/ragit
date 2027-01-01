@@ -117,11 +117,14 @@ const selectRecall = (packet: Candidates, limit: number, maxBytes: number | unde
       budget.retry = retry;
     }
     if (budget.cliRetry) warnings.push("MCP 상한은 32000입니다. 전체 조회에는 CLI의 budget.cliRetry를 사용하세요.");
-    if (maxBytes !== undefined) warnings.push("재시도 시 바이트 제한 해제.");
-    const selection = selected ? `--session-id ${selected} ` : "";
-    warnings.push(fallback
-      ? `예산 생략(${missing}). 검토 사유를 유지하려면 ${budget.cliRetry ? "budget.cliRetry" : "budget.retry"} JSON으로 재시도하세요: ragit memory recall --input - --view full`
-      : `예산 생략(${missing}). 재시도 ${selection}--budget ${budget.required} --view full`);
+    const input = budget.cliRetry ? "budget.cliRetry" : "budget.retry";
+    // Do not repeat long IDs or omission details under a byte cap.
+    if (maxBytes !== undefined) {
+      warnings.push(`바이트 제한 없이 재시도: ${input} JSON → --input - --view full`);
+    } else {
+      const historical = selected && !fallback ? `\n과거 조회: --session-id ${selected}` : "";
+      warnings.push(`예산 생략(${missing}, --budget ${budget.required}). ${input} JSON으로 재시도: ragit memory recall --input - --view full${historical}`);
+    }
   }
   const omissions = Object.keys(budget.omitted)
     .filter(field => field !== "retrievedHits" && (field !== "relatedDecisions" || requiredDecisionMissing))

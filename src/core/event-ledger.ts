@@ -325,12 +325,23 @@ export interface ReviewProof {
 }
 export type ReviewIndex = Map<string, ReviewProof>;
 
-interface WrapProof {
-  recordedAt: string;
+interface WrapRoute {
+  goalId: string | null;
+  normalizedGoalId: string | null;
   sourceHeadSha: string | null;
-  contentHash: string;
-  output: string;
-  actionsHash: string;
+}
+
+interface WrapEvent {
+  routes: WrapRoute[];
+  // Only unique, intact events can attest a file. Routing data alone can
+  // require review after damage, but can never authorize a read or replay.
+  proof?: {
+    sourceHeadSha: string | null;
+    recordedAt: string;
+    contentHash: string;
+    output: string;
+    actionsHash: string;
+  };
 }
 
 // Only newline-terminated wrap records can attest to a completed checkpoint.
@@ -340,7 +351,7 @@ export const readWrapEvents = async (cwd: string, reviews?: ReviewIndex) => {
     if (error.code === "ENOENT") return [];
     throw error;
   });
-  const events = new Map<string, WrapProof | null>();
+  const events = new Map<string, WrapEvent>();
   for (const file of files) {
     if (!file.isFile() || !file.name.endsWith(".jsonl")) continue;
     await scanLedger(path.join(eventDir, file.name), line => {
@@ -366,18 +377,34 @@ export const readWrapEvents = async (cwd: string, reviews?: ReviewIndex) => {
       if (event?.eventType !== "memory.wrap" || typeof event.sessionId !== "string") return;
       const id = event.sessionId;
       // Reserve even an invalid or duplicate ID. It cannot authorize a replay.
+      const wrap = events.get(id) ?? { routes: [] };
       const duplicate = events.has(id);
-      events.set(id, null);
+      events.set(id, wrap);
+      delete wrap.proof;
+      if (event.sourceHeadSha !== null && typeof event.sourceHeadSha !== "string") return;
+      const prefix = "Wrapped session state for ";
+      const route: WrapRoute = {
+        goalId: typeof event.goalId === "string" ? event.goalId : null,
+        // Old wraps hashed the original goal, while recall normalizes whitespace.
+        normalizedGoalId: typeof event.summary === "string" && event.summary.startsWith(prefix)
+          ? "goal_" + sha1(normalizeWhitespace(event.summary.slice(prefix.length))).slice(0, 12)
+          : null,
+        sourceHeadSha: event.sourceHeadSha,
+      };
+      // A malformed duplicate may precede or follow the genuine event.
+      // Retain each distinct route only as a reason to withhold approval.
+      if (!wrap.routes.some(r => r.goalId === route.goalId && r.normalizedGoalId === route.normalizedGoalId &&
+          r.sourceHeadSha === route.sourceHeadSha)) wrap.routes.push(route);
       if (duplicate || event.version !== 1 || event.provenance?.operation !== "memory.wrap") return;
       try {
         if (file.name === toDayKey(event.recordedAt) + ".jsonl" && createEventId(event) === event.eventId) {
-          events.set(id, {
-            recordedAt: event.recordedAt,
+          wrap.proof = {
             sourceHeadSha: event.sourceHeadSha,
+            recordedAt: event.recordedAt,
             contentHash: event.provenance.contentHash,
             output: event.provenance.outputRefs[0],
             actionsHash: createHash("sha256").update(JSON.stringify(event.nextActions)).digest("hex"),
-          });
+          };
         }
       } catch { /* A malformed event is not evidence of completion. */ }
     }, false);
