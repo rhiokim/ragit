@@ -162,6 +162,20 @@ it("T7.3 never cites a fenced example, empty subsection or sibling as the decisi
   expect(p.relatedDecisions).toEqual([]);
 }, 30000);
 
+it("T7.4 compares delivered unique lists before budgeting and retains real changes", async () => {
+  const base = { nextActions: ["inspect", "ask"], constraints: ["A", "B"] };
+  const { sessionId } = await seed(base);
+  const retry = (await f.recall({ budget: 2 })).budget.retry!;
+  await f.wrap({ createdAt: later, nextActions: ["inspect", "ask", "inspect"], constraints: ["A", "A", "B"] });
+  expect((await f.recall(retry)).handoff.status).toBe("ready");
+  for (const nextActions of [["ask", "inspect"], ["Inspect", "ask"], ["inspect", "ask twice"]]) {
+    await f.wrap({ createdAt: later, ...base, nextActions });
+    const p = await f.recall({ ...retry, budget: 2 });
+    expect(p.latestSessionId).toBe(sessionId);
+    expect(p.handoff.reasons).toContain("session.superseded");
+  }
+}, 30000);
+
 it("audit: required citations point at prose beyond a multi-chunk fenced example", async () => {
   await f.doc("nested", "### Guard\n```ts\n" + "checkout retry EXAMPLE ".repeat(100) + "\n```\nREAL approval required");
   const sha = await f.index();

@@ -780,10 +780,14 @@ const checkpointStatus = async (cwd: string, paths: ResolvedMemoryPaths, head: s
   return { freshness: "historical", newer: toWorkingState(record), orderConflict };
 };
 
+// Only exact repeats are redundant. Preserve first occurrence, ordering and
+// internal whitespace, including commands omitted from a small packet.
+const deliveredStrings = (values?: string[]) => [...new Set(values)];
+
 // Ignore narration, wrap timestamps and the generated provenance of active loops.
 const instructions = (state: WorkingMemoryState) => JSON.stringify({
-  nextActions: state.nextActions,
-  constraints: state.constraints,
+  nextActions: deliveredStrings(state.nextActions),
+  constraints: deliveredStrings(state.constraints),
   openLoops: state.openLoops.map(({ sourceSessionId, ...loop }) => loop),
   decisions: state.decisions,
   decisionIds: state.decisionIds ?? [],
@@ -1167,11 +1171,11 @@ export const recallMemory = async (
     sessionIntegrity: !working ? "none" : verifiedId.test(working.latestSessionId ?? "") ? "verified" : "legacy",
     goal: sanitizedGoal.text,
     summary: working?.summary ?? null,
-    constraints: uniqueBy(working?.constraints ?? [], (item) => item),
+    constraints: deliveredStrings(working?.constraints),
     openLoops,
     relatedDecisions,
     retrievedHits,
-    nextActions: uniqueBy(working?.nextActions ?? [], (item) => item),
+    nextActions: deliveredStrings(working?.nextActions),
     latestSessionId: working?.latestSessionId ?? null,
     sourceHeadSha: working?.sourceHeadSha ?? null,
     snapshotSha: search.snapshotSha,
