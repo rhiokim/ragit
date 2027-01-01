@@ -150,6 +150,10 @@ export const fallbackDecisionTitle = (targetPath: string): string => {
 // (for example "Prohibited actions") and the Markdown nested under them.
 const decisionText = (body: string) => {
   const lines: string[] = [];
+  // parseSections numbers nonempty sections, including headings in code fences.
+  const covered = new Set<number>();
+  let section = -1;
+  let hasContent = false;
   let level = 0;
   let fence = "";
   for (const line of body.split(/\r?\n/)) {
@@ -158,13 +162,20 @@ const decisionText = (body: string) => {
       if (!fence) fence = marker;
       else if (marker.startsWith(fence) && line.trim() === marker) fence = "";
     }
-    const heading = !fence && line.match(/^(#{1,6})\s+(.+)$/);
+    const rawHeading = line.match(/^(#{1,6})\s+(.+)$/);
+    if (rawHeading) hasContent = false;
+    else if (!hasContent && line.trim()) {
+      hasContent = true;
+      section++;
+      if (level) covered.add(section);
+    }
+    const heading = !fence && rawHeading;
     if (heading && (!level || heading[1].length <= level)) {
       level = isDecisionSection(heading[2]) ? heading[1].length : 0;
       if (level && lines.length) lines.push("");
     } else if (level) lines.push(line);
   }
-  return lines.join("\n").trim();
+  return { summary: lines.join("\n").trim(), covered };
 };
 
 // Ranking is only for supplementary hits. A required decision can span many
@@ -181,7 +192,8 @@ export const requiredDecisions = async (cwd: string, working: WorkingMemoryState
     for (const dependency of node.dependsOn ?? []) roots.add(dependency);
   }
   const items: MemoryDecision[] = [];
-  if (!paths.size) return { paths, items };
+  const coveredChunks = new Map<string, string>();
+  if (!paths.size) return { paths, items, coveredChunks };
   const durable = snapshot.chunkScopes && new Set(snapshot.chunkScopes.durable);
   const versions = new Map<string, Set<string>>();
   for (const chunk of snapshot.chunks) {
@@ -204,13 +216,17 @@ export const requiredDecisions = async (cwd: string, working: WorkingMemoryState
     const policy = indexDecision(detected.frontmatter, masked.text);
     if (!isDeepStrictEqual(parseSections(detected.body), doc.sections) ||
         !isDeepStrictEqual(policy, { id: undefined, ...doc.decision })) continue;
-    const summary = decisionText(detected.body);
+    const { summary, covered } = decisionText(detected.body);
     if (!summary) continue;
-    const chunks = chunkSections(doc.sections);
+    const chunks = doc.sections.flatMap((section, i) =>
+      chunkSections([section]).map(chunk => ({ ...chunk, covered: covered.has(i) })));
     const keys = chunks.map((chunk, i) => chunkVersionId(doc.versionId, chunk.sectionId, i, chunk.text));
     if (keys.length !== ids.size || !keys.every(id => ids.has(id))) continue;
     const first = chunks.findIndex(chunk => isDecisionSection(chunk.sectionTitle));
     if (first < 0) continue;
+    chunks.forEach((chunk, i) => {
+      if (chunk.covered) coveredChunks.set(keys[i], doc.versionId);
+    });
     const citation = buildRetrievalCitation({ sourceType: "document", sourceId: keys[first],
       sourceVersion: doc.versionId, sourceSha: doc.commitSha });
     items.push({
@@ -220,5 +236,5 @@ export const requiredDecisions = async (cwd: string, working: WorkingMemoryState
       source: { path: doc.path, hash: doc.hash, snapshotSha: snapshot.commitSha, citation },
     });
   }
-  return { paths, items };
+  return { paths, items, coveredChunks };
 };

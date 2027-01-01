@@ -1,6 +1,7 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { eventLedgerFilePath } from "../src/core/event-ledger.js";
+import { projectRecallPacket } from "../src/core/memory.js";
 import { deliveryFixture } from "./delivery-fixture.js";
 
 let f: Awaited<ReturnType<typeof deliveryFixture>>;
@@ -111,6 +112,43 @@ it("T6.3 matches only blocked actions and indexes the delivered actions", async 
   expect((await f.recall()).handoff.status).toBe("ready");
 }, 30000);
 
+it("T6.4 counts a delivered decision once and preserves its evidence fingerprint", async () => {
+  const body = "checkout retry ".repeat(54).trim();
+  await f.doc("rule", body);
+  await f.index();
+  const { sessionId } = await f.wrap({ decisionIds: ["rule"] });
+  const full = await f.recall({ sessionId });
+  expect(full.retrievedHits).toHaveLength(0);
+  expect(full.relatedDecisions[0]).toMatchObject({ summary: body, source: { path: "docs/adr/rule.md" } });
+  expect(full.budget).toMatchObject({ required: 114, used: 114, omitted: {} });
+  const limited = await f.recall({ sessionId, budget: 120 });
+  expect(limited.budget.retry).toBeUndefined();
+  expect(limited.evidence.fingerprint).toBe(full.evidence.fingerprint);
+  const tiny = await f.recall({ sessionId, budget: 3 });
+  expect(tiny.handoff.status).toBe("retry");
+  expect(tiny.budget.retry?.budget).toBe(114);
+  const replay = await f.recall(tiny.budget.retry);
+  expect(replay.evidence.changes).toEqual([]);
+  for (const view of ["minimal", "default", "full"] as const) {
+    const p = projectRecallPacket(replay, view);
+    expect(p.serializedBytes).toBe(Buffer.byteLength(JSON.stringify(p)));
+  }
+}, 30000);
+
+it("T6.4 keeps another source and non-decision section while covering multiple chunks", async () => {
+  const text = "checkout retry ".repeat(100).trim();
+  await f.doc("rule", text + "\n## Rationale\ncheckout retry");
+  await f.doc("other", text);
+  await f.index();
+  await f.wrap({ decisionIds: ["rule"] });
+  const p = await f.recall({ budget: 4000 });
+  expect(p.retrievedHits.some(h => h.path.endsWith("other.md"))).toBe(true);
+  expect(p.retrievedHits.filter(h => h.path.endsWith("rule.md")).map(h => h.sectionTitle)).toEqual(["Rationale"]);
+  const limited = await f.recall({ maxBytes: 2400 });
+  expect(limited.handoff.status).toBe("retry");
+  expect(limited.serializedBytes).toBeLessThanOrEqual(2400);
+}, 30000);
+
 it("audit: an unreadable replacement does not break an exact historical read", async () => {
   const a = await seed();
   const retry = (await f.recall({ budget: 2 })).budget.retry!;
@@ -152,4 +190,15 @@ it("audit: missing, changed or duplicated completion proof cannot clear a hold",
       expect((await f.recall(args)).handoff.reasons).toContain("session.fallback");
     }
   }
+}, 30000);
+
+it("audit: deduplicates nested decision sections without losing sibling citations", async () => {
+  const nested = "checkout retry ".repeat(52).trim();
+  await f.doc("rule", "require approval\n### Exceptions\n" + nested + "\n## Rationale\ncheckout retry");
+  await f.index();
+  await f.wrap({ decisionIds: ["rule"] });
+  const packet = await f.recall({ budget: 130 });
+  expect(packet.relatedDecisions[0].summary).toContain(nested);
+  expect(packet.retrievedHits.map(hit => hit.sectionTitle)).toEqual(["Rationale"]);
+  expect(packet.budget.retry).toBeUndefined();
 }, 30000);

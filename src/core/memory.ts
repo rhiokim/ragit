@@ -1110,7 +1110,8 @@ export const recallMemory = async (
     ...sanitizedPacket.value,
     redactionSummary: mergeRedactionSummaries(sanitizedGoal.summary, search.redactionSummary, sanitizedPacket.summary),
   }, budget, maxBytes, value => Math.max(...(["minimal", "default", "full"] as const)
-    .map(view => projectRecallPacket(value, view).serializedBytes)), working?.linkedDecisionIds ? required?.items.map(d => d.id) : undefined);
+    .map(view => projectRecallPacket(value, view).serializedBytes)), working?.linkedDecisionIds ? required?.items.map(d => d.id) : undefined,
+    required?.coveredChunks);
   const formatted = formatRecallPacket(finalPacket);
   return {
     packet: finalPacket,
