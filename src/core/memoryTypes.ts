@@ -148,7 +148,7 @@ export interface OpenLoopRegistry {
 }
 
 export interface RecallPacket {
-  handoff: { status: "none" | "ready" | "retry" | "review"; reasons: string[] };
+  handoff: { status: "none" | "ready" | "retry" | "review"; reasons: string[]; blockedActionIndexes?: number[] };
   serializedBytes: number;
   decisionReview: {
     status: "unchanged" | "changed" | "unavailable" | "none";

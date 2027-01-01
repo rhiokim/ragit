@@ -507,6 +507,8 @@ export const formatRecallPacket = (packet: RecallPacket, view: CliView = "defaul
     `- evidence_scope: ${projected.evidence.scope}`,
     `- decision_review: ${projected.decisionReview.status}`,
     `- handoff: ${projected.handoff.status} ${projected.handoff.reasons.join(", ")}`.trimEnd(),
+    ...(projected.handoff.blockedActionIndexes
+      ? [`- blocked_action_indexes: ${projected.handoff.blockedActionIndexes.join(", ")}`] : []),
     `- session_freshness: ${projected.sessionFreshness}`,
     `- session_integrity: ${projected.sessionIntegrity}`,
     `- latest_session: ${projected.latestSessionId ?? "none"}`,

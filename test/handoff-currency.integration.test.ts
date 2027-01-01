@@ -90,6 +90,27 @@ it("T6.2 checks the CLI retry above the MCP ceiling", async () => {
   expect((await f.recall(packet.budget.cliRetry)).handoff.reasons).toContain("session.superseded");
 }, 30000);
 
+it("T6.3 matches only blocked actions and indexes the delivered actions", async () => {
+  await seed();
+  await f.wrap({ createdAt, nextActions: ["collect approval first", "retry   payment", "retry   payment", "Retry payment"],
+    openLoops: [blocked, { ...blocked, id: "other" }] });
+  const packet = await f.recall();
+  expect(packet.handoff).toMatchObject({ status: "review", reasons: ["action.blocked"], blockedActionIndexes: [1] });
+  const small = await f.recall({ budget: 5 });
+  expect(small.nextActions).toEqual(["retry   payment"]);
+  expect(small.handoff).toMatchObject({ status: "review", blockedActionIndexes: [0] });
+  const tiny = await f.recall({ budget: 2 });
+  expect(tiny.handoff.status).toBe("review");
+  expect(tiny.handoff.reasons).toContain("action.blocked");
+  expect(tiny.handoff.blockedActionIndexes).toBeUndefined();
+  for (const nextActions of [[], ["collect approval"], ["Retry payment"]]) {
+    await f.wrap({ createdAt, nextActions, openLoops: [blocked] });
+    expect((await f.recall()).handoff.status).toBe("ready");
+  }
+  await f.wrap({ createdAt, nextActions: ["retry payment"], openLoops: [{ ...blocked, status: "closed" }] });
+  expect((await f.recall()).handoff.status).toBe("ready");
+}, 30000);
+
 it("audit: an unreadable replacement does not break an exact historical read", async () => {
   const a = await seed();
   const retry = (await f.recall({ budget: 2 })).budget.retry!;
