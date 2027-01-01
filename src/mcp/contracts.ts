@@ -104,6 +104,7 @@ export const RAGIT_MCP_TOOLS: Tool[] = [
       properties: {
         goal: { type: "string", minLength: 1 },
         sessionId: { type: "string", pattern: RECALL_SESSION_ID_PATTERN },
+        intent: { type: "string", enum: ["resume"], description: "Review an exact handoff against current instructions before resuming." },
         maxBytes: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
         evidence: {
           type: "object", additionalProperties: false, required: ["scope", "headSha", "fingerprint"],

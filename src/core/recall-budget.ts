@@ -45,7 +45,7 @@ const units = (item: unknown): number => {
 type Candidates = Omit<RecallPacket, "budget" | "serializedBytes">;
 
 const selectRecall = (packet: Candidates, limit: number, maxBytes: number | undefined, allowance: number,
-  blocked: Set<string>, coverage: Map<RetrievalHit, string>, linked?: Set<string>) => {
+  blocked: Set<string>, coverage: Map<RetrievalHit, string>, linked?: Set<string>, intent?: "resume") => {
   let contentBytes = 0;
   let largest = 0;
   const goalUnits = countContextTokens(packet.goal);
@@ -113,7 +113,7 @@ const selectRecall = (packet: Candidates, limit: number, maxBytes: number | unde
     const selected = packet.latestSessionId;
     const { scope, headSha, fingerprint } = packet.evidence;
     const fallback = packet.handoff.reasons.includes("session.fallback");
-    const retry = { goal: packet.goal, ...(selected ? { sessionId: selected } : {}),
+    const retry = { goal: packet.goal, ...(intent ? { intent } : {}), ...(selected ? { sessionId: selected } : {}),
       budget: budget.required, evidence: { scope, headSha, fingerprint, ...(fallback ? { fallback: true as const } : {}) } };
     if (budget.required > MAX_MCP_BUDGET) {
       budget.cliRetry = retry;
@@ -148,7 +148,7 @@ const selectRecall = (packet: Candidates, limit: number, maxBytes: number | unde
 
 export const budgetRecall = (packet: Candidates, limit: number, maxBytes: number | undefined,
   projectedSize: (value: RecallPacket) => number, linkedDecisionIds?: string[],
-  coveredChunks?: ReadonlyMap<string, string>): RecallPacket => {
+  coveredChunks?: ReadonlyMap<string, string>, intent?: "resume"): RecallPacket => {
   const linked = linkedDecisionIds ? new Set(linkedDecisionIds) : undefined;
   if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)) {
     throw new RecallSizeError("maxBytes는 양의 안전한 정수여야 합니다.");
@@ -171,7 +171,7 @@ export const budgetRecall = (packet: Candidates, limit: number, maxBytes: number
   // Measure the complete result including warnings, retry metadata and view-specific fields.
   // Each pass strictly reduces the bytes of selected content, even for a one-byte excess.
   while (true) {
-    const { result, contentBytes, largest } = selectRecall(packet, limit, maxBytes, allowance, blocked, coverage, linked);
+    const { result, contentBytes, largest } = selectRecall(packet, limit, maxBytes, allowance, blocked, coverage, linked, intent);
     if (maxBytes === undefined) return result;
     const excess = Math.max(result.serializedBytes, projectedSize(result)) - maxBytes;
     if (excess <= 0) return result;
