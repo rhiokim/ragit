@@ -45,7 +45,7 @@ const units = (item: unknown): number => {
 type Candidates = Omit<RecallPacket, "budget" | "serializedBytes">;
 
 const selectRecall = (packet: Candidates, limit: number, maxBytes: number | undefined, allowance: number,
-  blocked: Set<string>, linked?: Set<string>) => {
+  blocked: Set<string>, coverage: Map<RetrievalHit, string>, linked?: Set<string>) => {
   let contentBytes = 0;
   let largest = 0;
   const goalUnits = countContextTokens(packet.goal);
@@ -86,14 +86,18 @@ const selectRecall = (packet: Candidates, limit: number, maxBytes: number | unde
 
   const hitUnits = (hit: RetrievalHit) => countContextTokens(hit.text) + countContextTokens(hit.sectionTitle);
   const select = (hits: RetrievalHit[]) => {
-    budget.required += hits.reduce((sum, hit) => sum + hitUnits(hit), 0);
+    // A full retry includes the decision even if this pass only fits a partial hit.
+    budget.required += hits.reduce((sum, hit) => sum + (coverage.has(hit) ? 0 : hitUnits(hit)), 0);
     if (budget.used >= limit) return [];
     const selected = selectContextHits(hits, limit - budget.used, hitUnits, fits);
     budget.used += selected.usedTokens;
     return selected.hits;
   };
+  const delivered = new Set(relatedDecisions.map(item => item.source?.citation.sourceVersion));
   const unique = new Map<string, RetrievalHit>();
   for (const hit of packet.retrievedHits) {
+    const version = coverage.get(hit);
+    if (version && delivered.has(version)) continue;
     if (!unique.has(hit.citation.id)) unique.set(hit.citation.id, hit);
   }
   const hits = [...unique.values()];
@@ -143,10 +147,22 @@ const selectRecall = (packet: Candidates, limit: number, maxBytes: number | unde
 };
 
 export const budgetRecall = (packet: Candidates, limit: number, maxBytes: number | undefined,
-  projectedSize: (value: RecallPacket) => number, linkedDecisionIds?: string[]): RecallPacket => {
+  projectedSize: (value: RecallPacket) => number, linkedDecisionIds?: string[],
+  coveredChunks?: ReadonlyMap<string, string>): RecallPacket => {
   const linked = linkedDecisionIds ? new Set(linkedDecisionIds) : undefined;
   if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)) {
     throw new RecallSizeError("maxBytes는 양의 안전한 정수여야 합니다.");
+  }
+  const coverage = new Map<RetrievalHit, string>();
+  if (coveredChunks?.size) {
+    const decisions = new Map(packet.relatedDecisions.map(item => [item.source?.citation.sourceVersion, item]));
+    for (const hit of packet.retrievedHits) {
+      const version = coveredChunks.get(hit.chunkId);
+      if (!version || hit.originType !== "document" || hit.citation.sourceId !== hit.chunkId ||
+          hit.citation.sourceVersion !== version) continue;
+      const item = decisions.get(version);
+      if (item?.source?.path === hit.path && item.summary.includes(hit.text)) coverage.set(hit, version);
+    }
   }
   const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
   const restrictions = new Set(packet.openLoops.filter(loop => loop.status === "blocked").map(loop => normalize(loop.nextAction)));
@@ -155,7 +171,7 @@ export const budgetRecall = (packet: Candidates, limit: number, maxBytes: number
   // Measure the complete result including warnings, retry metadata and view-specific fields.
   // Each pass strictly reduces the bytes of selected content, even for a one-byte excess.
   while (true) {
-    const { result, contentBytes, largest } = selectRecall(packet, limit, maxBytes, allowance, blocked, linked);
+    const { result, contentBytes, largest } = selectRecall(packet, limit, maxBytes, allowance, blocked, coverage, linked);
     if (maxBytes === undefined) return result;
     const excess = Math.max(result.serializedBytes, projectedSize(result)) - maxBytes;
     if (excess <= 0) return result;
