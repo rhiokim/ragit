@@ -49,7 +49,7 @@ The server exposes four tools.
 | `ragit_status` | none; pass `{}` | No additional fields |
 | `ragit_query` | `question` | `topK` 1–50; optional `at`, `scope`, `view`, and `explain` |
 | `ragit_context_pack` | `goal` | `budget` 1–32,000; optional `at`, `scope`, and `view` |
-| `ragit_memory_recall` | `goal` | `budget` 1–32,000, optional `sessionId` and `view` |
+| `ragit_memory_recall` | `goal` | `budget` 1–32,000, optional `sessionId`, `intent`, `maxBytes`, `evidence`, `view` |
 
 `scope` accepts `durable`, `session`, `harness`, `evidence`, or `all`. `view` accepts `minimal`, `default`, or `full`. Inputs are strict: unknown fields, fractional bounds, empty required strings, and control characters are rejected with a structured `MCP_INVALID_INPUT` error.
 
@@ -87,6 +87,8 @@ Loopback Ollama and local-placeholder misses remain write-free, so the same unca
 ### Automate a session handoff
 
 The sending agent saves work with `memory wrap` and passes the goal and `sessionId` to the receiving agent. The receiver sends both to `ragit_memory_recall` in the same checkout. Recall checks the goal and Git ancestry before recovering a named session. A missing remote query embedding produces an unavailable snapshot warning and preserves the working state. A missing remote artifact embedding falls back to keyword evidence.
+
+For task resumption include `"intent": "resume"` with the session ID. On `session.order` or `session.superseded`, confirm the instruction before acting. Pass the complete retry input to preserve the original comparison.
 
 ## Recovery
 

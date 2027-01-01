@@ -26,7 +26,7 @@ Recall includes local artifacts from the same goal and commit history. It adds d
 
 ```bash
 pnpm ragit memory recall [goal] \
-  [--input <path|->] [--session-id <id>] [--budget <tokens>] [--max-bytes <bytes>] [--view minimal|default|full] [--format text|json|both] \
+  [--input <path|->] [--session-id <id>] [--intent resume] [--budget <tokens>] [--max-bytes <bytes>] [--view minimal|default|full] [--format text|json|both] \
   [--cwd <path>]
 ```
 
@@ -35,6 +35,7 @@ pnpm ragit memory recall [goal] \
 - `<goal>`: The task you want to resume.
 - `--input <path|->` reads JSON from a file inside the repository or from standard input.
 - `--session-id <id>` restores the session ID returned by `memory wrap`.
+- `--intent resume` checks a pinned session against later instructions on the first read. Omit it for historical inspection. For JSON or MCP use `"intent": "resume"`. Empty or unknown values and repeated CLI flags are rejected. CLI recall also rejects repeated JSON keys.
 - `--max-bytes <bytes>` caps compact JSON `data` in UTF-8 bytes. Supply one positive safe integer.
 - `--budget <tokens>` sets a whitespace-delimited content budget. Supply one positive safe integer. The default is 1,200.
 - `--view minimal|default|full`: Control how much retrieved detail is projected into the packet.
@@ -67,6 +68,9 @@ Retries drop the byte cap. Set a larger `maxBytes` if needed. When the total exc
 - `sessionIntegrity` reports `verified` for a file matching its completion event, `legacy` for older unverified records and `none` without a session. On a mismatch, exact recall returns `MEMORY_SESSION_INVALID`. Automatic recall warns and checks the next candidate.
 - `evidence.scope` distinguishes linked session evidence (`session`) from observations for a goal (`goal`). Automatic recall uses goal observations without linked references. Pinning an ID restricts retries to that session. The retry's `evidence` supplies a comparison baseline. Check `evidence.changes` for `head`, `scope` and `candidates`.
 - When automatic selection cannot verify the matching current checkpoint and uses an older session, `session.fallback` requires review. Keep `evidence.fallback` in the supplied retry input. An explicit session ID still selects that session directly.
+- `session.order` requires review when local completion order conflicts with the recorded time. Confirm the instruction and clock before saving a fresh wrap. Pre-sequence stores use the available current pointer and recorded times. After a goal switch by an older writer, the original completion order may be unknowable.
+- A resume request keeps its original session and carries intent through `budget.retry` and `budget.cliRetry`. Exact duplicate actions and constraints are ignored before comparing instructions. Reordering, case changes and internal spaces still matter.
+- A required decision with prose only under a child heading cites a verified chunk containing that prose. Fenced examples alone cannot satisfy the requirement.
 - `sessionFreshness` compares the selected session with later records for the same goal on the receiver's commit lineage. `current` means no later record was found. `historical` means a later one was verified. `unavailable` means freshness could not be verified. `none` means no session was selected. A historical lookup by ID can be `ready` even when its instructions are obsolete.
 - A damaged latest record can still trigger review after a goal switch. Send the entire `budget.retry` or `budget.cliRetry` input. If actions, constraints, active loops, decisions or linked evidence changed, the retry preserves the selected ID and content and reports `session.superseded`. A progress summary alone does not trigger review.
 - `action.blocked` requires review when an action matches a blocked loop's `nextAction` after collapsing whitespace. Matching is case-sensitive. `handoff.blockedActionIndexes` lists zero-based positions in the returned `nextActions`. If the budget hides all matches, the positions are omitted and the review reason remains.
