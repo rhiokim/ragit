@@ -430,11 +430,11 @@ const uniqueBy = <T>(items: T[], keyOf: (item: T) => string): T[] => {
   return result;
 };
 
-const hitToDecision = (hit: RetrievalHit, id: string, hash: string, snapshotSha: string): MemoryDecision => ({
+const hitToDecision = (hit: RetrievalHit, id: string, hash: string, snapshotSha: string, summary = hit.text): MemoryDecision => ({
   id,
   source: { path: hit.path, hash, snapshotSha, citation: hit.citation },
   title: fallbackDecisionTitle(hit.path),
-  summary: hit.text,
+  summary,
 });
 
 const renderStringList = (title: string, items: string[]): string[] => {
@@ -1135,9 +1135,12 @@ export const recallMemory = async (
   const decisionHits = retrievedHits.flatMap((hit) => {
     if (required?.paths.has(hit.path)) return [];
     if (hit.originType !== "document" || hit.docType !== "adr" || !isDecisionSection(hit.sectionTitle)) return [];
+    const body = decisions.verified.get(hit.path);
+    if (body && !body.citations.has(hit.chunkId)) return [];
     const node = decisions.indexed.get(hit.path);
     return node?.hash && search.snapshotSha && !decisions.excluded.has(hit.path)
-      ? [hitToDecision(hit, node.id, node.hash, search.snapshotSha)] : [];
+      // Ambiguous Markdown must retain its enclosing headings and fences.
+      ? [hitToDecision(hit, node.id, node.hash, search.snapshotSha, body?.summary)] : [];
   });
   const openLoops = working?.openLoops ?? [];
   const relatedDecisions = uniqueBy([...decisions.working, ...required?.items ?? [], ...decisionHits], (item) => item.id);

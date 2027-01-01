@@ -105,6 +105,7 @@ export const resolveDecisions = (
   docs: DocumentRecord[],
   working: MemoryDecision[],
   now: number,
+  eligible?: ReadonlySet<string>,
 ) => {
   const prefixes = [canonicalDirectory(config, "adr") + "/", config.memory.corpus_dir.replace(/\\/g, "/") + "/decisions/"];
   const nodes = new Map<string, Node>();
@@ -113,7 +114,7 @@ export const resolveDecisions = (
   for (const doc of docs) {
     if (doc.docType !== "adr" || !prefixes.some((prefix) => doc.path.startsWith(prefix)) ||
         /^(readme|index|template)\.mdx?$/i.test(path.basename(doc.path)) ||
-        !doc.sections.some((section) => isDecisionSection(section.title))) continue;
+        !(eligible?.has(doc.path) ?? doc.sections.some((section) => isDecisionSection(section.title)))) continue;
     const node = { ...doc.decision, id: doc.decision?.id ?? doc.path, path: doc.path, hash: doc.hash };
     indexed.set(doc.path, node);
     if (nodes.has(node.id)) blocked.set(node.id, "duplicate");
