@@ -44,7 +44,8 @@ const units = (item: unknown): number => {
 
 type Candidates = Omit<RecallPacket, "budget" | "serializedBytes">;
 
-const selectRecall = (packet: Candidates, limit: number, maxBytes: number | undefined, allowance: number, linked?: Set<string>) => {
+const selectRecall = (packet: Candidates, limit: number, maxBytes: number | undefined, allowance: number,
+  blocked: Set<string>, linked?: Set<string>) => {
   let contentBytes = 0;
   let largest = 0;
   const goalUnits = countContextTokens(packet.goal);
@@ -129,9 +130,12 @@ const selectRecall = (packet: Candidates, limit: number, maxBytes: number | unde
   const omissions = Object.keys(budget.omitted)
     .filter(field => field !== "retrievedHits" && (field !== "relatedDecisions" || requiredDecisionMissing))
     .map(field => "omitted." + field);
+  // Index the delivered list, but never lose a hold when a loop or action is omitted.
+  const blockedActionIndexes = nextActions.flatMap((action, i) => blocked.has(action) ? [i] : []);
   const handoff: RecallPacket["handoff"] = {
-    status: packet.handoff.status === "ready" && omissions.length ? "retry" : packet.handoff.status,
-    reasons: [...packet.handoff.reasons, ...omissions],
+    status: blocked.size ? "review" : packet.handoff.status === "ready" && omissions.length ? "retry" : packet.handoff.status,
+    reasons: [...packet.handoff.reasons, ...(blocked.size ? ["action.blocked"] : []), ...omissions],
+    ...(blockedActionIndexes.length ? { blockedActionIndexes } : {}),
   };
   const result = measurePacket({ ...packet, handoff, summary, constraints, openLoops, nextActions, relatedDecisions, retrievedHits,
     budget, warnings, serializedBytes: 0 });
@@ -144,11 +148,14 @@ export const budgetRecall = (packet: Candidates, limit: number, maxBytes: number
   if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)) {
     throw new RecallSizeError("maxBytes는 양의 안전한 정수여야 합니다.");
   }
+  const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
+  const restrictions = new Set(packet.openLoops.filter(loop => loop.status === "blocked").map(loop => normalize(loop.nextAction)));
+  const blocked = new Set(packet.nextActions.filter(action => restrictions.has(normalize(action))));
   let allowance = maxBytes ?? Infinity;
   // Measure the complete result including warnings, retry metadata and view-specific fields.
   // Each pass strictly reduces the bytes of selected content, even for a one-byte excess.
   while (true) {
-    const { result, contentBytes, largest } = selectRecall(packet, limit, maxBytes, allowance, linked);
+    const { result, contentBytes, largest } = selectRecall(packet, limit, maxBytes, allowance, blocked, linked);
     if (maxBytes === undefined) return result;
     const excess = Math.max(result.serializedBytes, projectedSize(result)) - maxBytes;
     if (excess <= 0) return result;
