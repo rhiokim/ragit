@@ -605,10 +605,13 @@ const sessionFiles = async (directory: string): Promise<string[]> => {
   return files.filter(name => name.endsWith(".json"));
 };
 
-const sessionFilesNewestFirst = async (directory: string): Promise<string[]> => {
+const sessionFilesNewestFirst = async (directory: string, events?: WrapEvents): Promise<string[]> => {
   // Legacy names had second precision and a goal hash only.
   const sortKey = (name: string) => name.replace(/Z-([0-9a-f]{8}\.json)$/, "Z-000-00000000-$1");
-  return (await sessionFiles(directory)).sort((left, right) => compareSessions(sortKey(right), sortKey(left)));
+  return (await sessionFiles(directory)).sort((left, right) => {
+    if (events) return compareCompleted(events, sortKey(right).slice(0, -5), sortKey(left).slice(0, -5));
+    return compareSessions(sortKey(right), sortKey(left));
+  });
 };
 
 // Do not pass malformed nested objects from disk through to a caller.
@@ -680,42 +683,101 @@ const readSaved = (paths: ResolvedMemoryPaths, id: string, verify: ReturnType<ty
   return readCandidate<SessionWrapRecord>("session", file, raw => decodeSession(raw, id), warnings, bytes => verify(id, bytes, file));
 };
 
-// Session IDs encode UTC milliseconds and a per-millisecond ordinal.
-// Filename enumeration alone cannot reveal a deleted, completed wrap.
-const newerCheckpoint = async (cwd: string, paths: ResolvedMemoryPaths, head: string | null,
-  selected: WorkingMemoryState, ledger: SessionLedger, verify: ReturnType<typeof sessionVerifier>) => {
+// The event ID covers wrapOrder. Legacy stores have only timestamp and ordinal.
+// Keep order independent of the day file enumeration and the caller's clock.
+const compareCompleted = (events: WrapEvents, a: string, b: string) => {
+  const left = events.get(a)?.proof?.wrapOrder ?? 0;
+  const right = events.get(b)?.proof?.wrapOrder ?? 0;
+  return left - right || compareSessions(a, b);
+};
+
+const nextWrapOrder = (events: WrapEvents) => {
+  let last = 0;
+  for (const event of events.values()) last = Math.max(last, event.proof?.wrapOrder ?? 0);
+  if (!Number.isSafeInteger(last + 1)) throw new Error("완료 순번 범위를 초과했습니다.");
+  return last + 1;
+};
+
+// A pre-sequence writer can still be the last writer. Preserve its pointer
+// across a goal switch as a reason for review, never as proof of recency.
+const unorderedPointer = async (paths: ResolvedMemoryPaths, events: WrapEvents) => {
+  // Only the ID matters for a hold. A corrupt copied summary is irrelevant.
+  const current = await readCandidate<WorkingMemoryState>("session", paths.currentPath, raw => {
+    validateRecallSessionId(raw.latestSessionId);
+    return raw;
+  });
+  const id = current?.latestSessionId;
+  const proof = id && events.get(id)?.proof;
+  return id && proof && !proof.wrapOrder ? id : undefined;
+};
+
+interface CheckpointStatus {
+  freshness: RecallPacket["sessionFreshness"];
+  newer?: WorkingMemoryState;
+  orderConflict?: boolean;
+}
+
+const checkpointStatus = async (cwd: string, paths: ResolvedMemoryPaths, head: string | null,
+  selected: WorkingMemoryState, ledger: SessionLedger, verify: ReturnType<typeof sessionVerifier>): Promise<CheckpointStatus> => {
   const id = selected.latestSessionId;
-  if (!id || !verifiedId.test(id) || !ledger.events) return;
+  const events = ledger.events;
+  const unavailable = { freshness: "unavailable" } as const;
+  if (!id || !verifiedId.test(id) || !events || selected.fallback) return unavailable;
   const compatible = commitCompatibility(cwd, head);
   const goal = normalizeWhitespace(selected.goal);
   const goalId = createGoalId(goal);
   const originalId = createGoalId(selected.goal);
+  const unordered = new Set<string>();
+  if (!events.get(id)?.proof?.wrapOrder) unordered.add(id);
   let latest = id;
-  for (const [candidate, event] of ledger.events) {
-    if (!verifiedId.test(candidate) || compareSessions(candidate, latest) <= 0) continue;
+  let clockLatest = id;
+  let tied = false;
+  for (const [candidate, event] of events) {
+    if (candidate === id || !verifiedId.test(candidate)) continue;
     for (const route of event.routes) {
       if (route.normalizedGoalId !== goalId && route.goalId !== goalId && route.goalId !== originalId) continue;
-      if (await compatible(route.sourceHeadSha)) {
+      if (!await compatible(route.sourceHeadSha)) continue;
+      // A damaged entry cannot attest either its content or its completion order.
+      if (!event.proof) return unavailable;
+      if (compareSessions(candidate, clockLatest) > 0) clockLatest = candidate;
+      const order = event.proof.wrapOrder;
+      if (!order) unordered.add(candidate);
+      if (order && order === events.get(latest)?.proof?.wrapOrder) tied = true;
+      else if (compareCompleted(events, candidate, latest) > 0) {
         latest = candidate;
-        break;
+        tied = false;
       }
+      break;
     }
   }
-  // A damaged ledger can lose a completed event while its session survives.
-  // An unattested file can only prevent action, never supply instructions.
+  // Losing a completion line must not make a backdated file invisible.
+  // Unattested files can only withhold approval, never supply instructions.
   const files = ledger.files ?? await sessionFiles(paths.sessionDir);
   for (const file of files) {
     const candidate = file.slice(0, -5);
-    if (ledger.events.get(candidate)?.proof || !verifiedId.test(candidate) || compareSessions(candidate, latest) <= 0) continue;
+    if (events.get(candidate)?.proof || !verifiedId.test(candidate)) continue;
     if (candidate === await pendingSession(cwd)) continue;
     const hint = await readCandidate<SessionWrapRecord>("session", path.join(paths.sessionDir, file),
       raw => decodeSession(raw, candidate));
-    if (hint && normalizeWhitespace(hint.goal) === goal && await compatible(hint.sourceHeadSha)) return null;
+    if (hint && normalizeWhitespace(hint.goal) === goal && await compatible(hint.sourceHeadSha)) return unavailable;
   }
-  if (latest === id) return;
+  if (tied) return unavailable;
+  let orderConflict = latest !== clockLatest;
+  if (unordered.size) {
+    const current = await unorderedPointer(paths, events);
+    if (current && current !== latest && unordered.has(current)) orderConflict = true;
+    const lastOrder = events.get(latest)?.proof?.wrapOrder ?? 0;
+    for (const { proof, previousUnordered } of events.values()) {
+      if (!previousUnordered || (proof?.wrapOrder && proof.wrapOrder <= lastOrder)) continue;
+      for (const previous of previousUnordered) {
+        if (previous !== latest && unordered.has(previous)) orderConflict = true;
+      }
+    }
+  }
+  if (latest === id) return { freshness: "current", orderConflict };
   const record = await readSaved(paths, latest, verify);
-  if (!record || normalizeWhitespace(record.goal) !== goal || latest === await pendingSession(cwd)) return null;
-  return toWorkingState(record);
+  if (!record || normalizeWhitespace(record.goal) !== goal || latest === await pendingSession(cwd)) return unavailable;
+  return { freshness: "historical", newer: toWorkingState(record), orderConflict };
 };
 
 // Ignore narration, wrap timestamps and the generated provenance of active loops.
@@ -772,7 +834,8 @@ const selectWorkingState = async (
   } else if (current) {
     warnings.push("요청한 목표 또는 현재 커밋 계보와 일치하지 않는 working memory를 제외했습니다.");
   }
-  ledger.files = await sessionFilesNewestFirst(paths.sessionDir);
+  ledger.events ??= await readWrapEvents(cwd, ledger.reviews);
+  ledger.files = await sessionFilesNewestFirst(paths.sessionDir, ledger.events);
   for (const name of ledger.files) {
     const selected = await choose(path.basename(name, ".json"));
     if (selected) return fallback ? { ...selected, fallback: true } : selected;
@@ -830,8 +893,9 @@ export const loadLatestSessionWrap = async (cwd: string): Promise<SessionWrapRec
   const paths = resolveMemoryPaths(cwd, config);
   await ensureMemoryLayout(paths);
   const pending = await pendingSession(cwd);
-  const verify = sessionVerifier(cwd);
-  for (const name of await sessionFilesNewestFirst(paths.sessionDir)) {
+  const events = await readWrapEvents(cwd);
+  const verify = sessionVerifier(cwd, { events });
+  for (const name of await sessionFilesNewestFirst(paths.sessionDir, events)) {
     const id = path.basename(name, ".json");
     if (id === pending) continue;
     const record = await readSaved(paths, id, verify);
@@ -925,6 +989,7 @@ const wrapSession = async (
     throw new Error("동일한 ID의 세션 내용이 달라 기존 기록을 보존했습니다.");
   }
   if (write && !existing) {
+    const previousUnordered = await unorderedPointer(paths, events);
     await write.create(sessionPath, bytes);
     await write.replace(paths.openLoopsPath, jsonFile(sanitizedRegistry.value));
     await write.replace(paths.currentPath, jsonFile(sanitizedWorking.value));
@@ -966,6 +1031,8 @@ const wrapSession = async (
     await appendLedgerEvent(cwd, {
       eventType: "memory.wrap",
       recordedAt: createdAt,
+      // The existing write lock serializes wraps. Exact replays never append an event.
+      metadata: { wrapOrder: nextWrapOrder(events), ...(previousUnordered ? { previousUnordered } : {}) },
       goalId: createGoalId(payload.goal),
       episodeId: payload.episode?.id ?? null,
       sessionId,
@@ -1042,9 +1109,9 @@ export const recallMemory = async (
   if (!search.recall) throw new Error("Recall 상태를 준비하지 못했습니다.");
   const { working, decisions, scope, links, required } = search.recall;
   const headSha = search.snapshot.resolvedSha;
-  const newer = working ? await newerCheckpoint(cwd, paths, headSha, working, ledger, verify) : undefined;
-  const sessionFreshness = !working ? "none" : newer === null || working.fallback || !verifiedId.test(working.latestSessionId ?? "")
-    ? "unavailable" : newer ? "historical" : "current";
+  const checkpoint: CheckpointStatus = working
+    ? await checkpointStatus(cwd, paths, headSha, working, ledger, verify) : { freshness: "none" };
+  const { freshness: sessionFreshness, newer } = checkpoint;
   const currentRefs = search.snapshotSha ? activeRefs(decisions) : null;
   if (working?.decisionBaseline && currentRefs) working.decisionRefs = await restoreDecisionRefs(cwd, config, working);
   const decisionReview = reviewDecisions(working, currentRefs, decisions);
@@ -1073,10 +1140,12 @@ export const recallMemory = async (
   const openLoops = working?.openLoops ?? [];
   const relatedDecisions = uniqueBy([...decisions.working, ...required?.items ?? [], ...decisionHits], (item) => item.id);
   const reasons = workingReview(working, decisions);
-  if (working && (working.fallback || baseline?.fallback || (sessionId === undefined && newer !== undefined) ||
-      (baseline && newer === null))) {
+  const resuming = sessionId === undefined || !!baseline;
+  if (working && (working.fallback || baseline?.fallback || (sessionId === undefined && newer) ||
+      (resuming && sessionFreshness === "unavailable" && verifiedId.test(working.latestSessionId ?? "")))) {
     reasons.push("session.fallback");
   }
+  if (resuming && checkpoint.orderConflict) reasons.push("session.order");
   if (working && baseline && newer && instructions(working) !== instructions(newer)) {
     reasons.push("session.superseded");
   }

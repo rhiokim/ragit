@@ -333,9 +333,11 @@ interface WrapRoute {
 
 interface WrapEvent {
   routes: WrapRoute[];
+  previousUnordered?: Set<string>;
   // Only unique, intact events can attest a file. Routing data alone can
   // require review after damage, but can never authorize a read or replay.
   proof?: {
+    wrapOrder?: number;
     sourceHeadSha: string | null;
     recordedAt: string;
     contentHash: string;
@@ -377,10 +379,13 @@ export const readWrapEvents = async (cwd: string, reviews?: ReviewIndex) => {
       if (event?.eventType !== "memory.wrap" || typeof event.sessionId !== "string") return;
       const id = event.sessionId;
       // Reserve even an invalid or duplicate ID. It cannot authorize a replay.
-      const wrap = events.get(id) ?? { routes: [] };
+      const wrap: WrapEvent = events.get(id) ?? { routes: [] };
       const duplicate = events.has(id);
       events.set(id, wrap);
       delete wrap.proof;
+      // Keep negative evidence even if the switching event loses its proof.
+      const previous = event.metadata?.previousUnordered;
+      if (typeof previous === "string") (wrap.previousUnordered ??= new Set()).add(previous);
       if (event.sourceHeadSha !== null && typeof event.sourceHeadSha !== "string") return;
       const prefix = "Wrapped session state for ";
       const route: WrapRoute = {
@@ -398,7 +403,10 @@ export const readWrapEvents = async (cwd: string, reviews?: ReviewIndex) => {
       if (duplicate || event.version !== 1 || event.provenance?.operation !== "memory.wrap") return;
       try {
         if (file.name === toDayKey(event.recordedAt) + ".jsonl" && createEventId(event) === event.eventId) {
+          const order = event.metadata?.wrapOrder;
+          if (order !== undefined && (typeof order !== "number" || !Number.isSafeInteger(order) || order < 1)) return;
           wrap.proof = {
+            wrapOrder: order,
             sourceHeadSha: event.sourceHeadSha,
             recordedAt: event.recordedAt,
             contentHash: event.provenance.contentHash,
