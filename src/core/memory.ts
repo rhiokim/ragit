@@ -716,6 +716,17 @@ const newerCheckpoint = async (cwd: string, paths: ResolvedMemoryPaths, head: st
   return toWorkingState(record);
 };
 
+// Ignore narration, wrap timestamps and the generated provenance of active loops.
+const instructions = (state: WorkingMemoryState) => JSON.stringify({
+  nextActions: state.nextActions,
+  constraints: state.constraints,
+  openLoops: state.openLoops.map(({ sourceSessionId, ...loop }) => loop),
+  decisions: state.decisions,
+  decisionIds: state.decisionIds ?? [],
+  artifactRefs: state.artifactRefs,
+  artifactLinks: state.artifactLinks ?? [],
+});
+
 const selectWorkingState = async (
   cwd: string,
   paths: ResolvedMemoryPaths,
@@ -1063,6 +1074,9 @@ export const recallMemory = async (
   if (working && (working.fallback || baseline?.fallback || (sessionId === undefined && newer !== undefined) ||
       (baseline && newer === null))) {
     reasons.push("session.fallback");
+  }
+  if (working && baseline && newer && instructions(working) !== instructions(newer)) {
+    reasons.push("session.superseded");
   }
   for (const state of Object.keys(links ?? {})) {
     if (state !== "verified" && state !== "reviewed") reasons.push("link." + state);
