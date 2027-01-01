@@ -88,6 +88,26 @@ export const assertSafeGlobText = (globText: string, label: string): string => {
   return patterns.join(",");
 };
 
+// JSON.parse validates syntax but collapses duplicate names. Scan the
+// validated source so escaped names and repeated evidence fields agree.
+const rejectRepeatedKeys = (raw: string) => {
+  const stack: Set<string>[] = [];
+  for (const match of raw.matchAll(/"(?:[^"\\]|\\.)*"|[{}]/g)) {
+    const token = match[0];
+    if (token === "{") stack.push(new Set());
+    else if (token === "}") stack.pop();
+    else {
+      let pos = match.index + token.length;
+      while (/\s/.test(raw[pos])) pos++;
+      if (raw[pos] !== ":") continue;
+      const key: string = JSON.parse(token);
+      const names = stack[stack.length - 1];
+      if (names.has(key)) throw new Error("memory recall JSON 입력의 키가 중복되었습니다.");
+      names.add(key);
+    }
+  }
+};
+
 export const readJsonInput = async (cwd: string, input: string, label: string): Promise<unknown> => {
   const raw = input === "-" ? await readStdin() : await readFile(ensureInputPathInsideRepo(cwd, input), "utf8");
   let parsed: unknown;
@@ -97,6 +117,7 @@ export const readJsonInput = async (cwd: string, input: string, label: string): 
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`${label} JSON 입력을 파싱할 수 없습니다: ${message}`);
   }
+  if (label === "memory recall") rejectRepeatedKeys(raw);
   assertNoControlCharacters(parsed, label);
   return parsed;
 };

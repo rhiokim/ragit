@@ -816,8 +816,9 @@ const COMMAND_SPECS: CommandDescribeSpec[] = [
     outputSchemaSummary: ["goal", "summary", "handoff", "sessionFreshness", "sessionIntegrity", "evidence", "decisionReview", "serializedBytes", "latestSessionId", "sourceHeadSha", "budget", "snapshot", "constraints", "openLoops", "relatedDecisions", "retrievedHits", "nextActions", "redactionSummary"],
     arguments: [{ name: "goal", type: "string", required: false, description: "--input을 사용하지 않을 때 필요한 목표" }],
     options: [
-      { name: "--input", type: "path", description: "goal, sessionId, budget, maxBytes, evidence를 받는 JSON 파일 또는 -" },
+      { name: "--input", type: "path", description: "goal, sessionId, intent, budget, maxBytes, evidence를 받는 JSON 파일 또는 -" },
       { name: "--max-bytes", type: "number", description: "JSON data의 UTF-8 바이트 상한" },
+      { name: "--intent", type: "enum", enum: ["resume"], description: "작업 재개 전 최신 지시와 비교" },
       { name: "--session-id", type: "string", description: "이 목표와 호환되는 작업 세션을 ID로 선택" },
       { name: "--budget", type: "number", description: "공백 구분 콘텐츠 단위의 양의 안전한 정수 예산", defaultValue: 1200 },
       { name: "--view", type: "enum", description: "출력 축소 수준", enum: ["minimal", "default", "full"], defaultValue: "default" },

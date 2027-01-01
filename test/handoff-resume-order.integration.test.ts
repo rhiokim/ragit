@@ -1,7 +1,10 @@
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { readJsonInput } from "../src/core/cliInput.js";
+import { normalizeRecallCommandInput } from "../src/core/commandInputs.js";
 import { appendLedgerEvent, eventLedgerFilePath } from "../src/core/event-ledger.js";
 import { loadLatestSessionWrap } from "../src/core/memory.js";
+import { normalizeMcpMemoryRecallInput } from "../src/mcp/contracts.js";
 import { deliveryFixture, goal, input } from "./delivery-fixture.js";
 import { interruptMemory, clearFixtureLock } from "./memory-crash-fixture.js";
 
@@ -10,6 +13,7 @@ const start = "2026-10-02T00:00:00Z";
 const earlier = "2026-10-01T23:59:59Z";
 const later = "2026-10-02T00:00:01Z";
 const stop = { createdAt: earlier, nextActions: ["stop"] };
+const resume = { intent: "resume" } as const;
 beforeEach(async () => { f = await deliveryFixture(); });
 afterEach(async () => { await rm(f.cwd, { recursive: true, force: true }); });
 const seed = async (extra = {}) => {
@@ -85,14 +89,14 @@ const legacyDay = async (at: string) => {
 };
 
 it.each([true, false])("audit: a legacy pointer still holds a conflicting resume across a goal switch (legacy first %s)", async old => {
-  await seed();
+  const { sessionId } = await seed();
   if (old) await legacyDay(start);
   const retry = (await f.recall({ budget: 2 })).budget.retry!;
   await f.wrap(stop);
   await legacyDay(earlier);
   for (const switched of [false, true]) {
     if (switched) await f.wrap({ goal: "another", createdAt: later });
-    for (const args of [undefined, retry]) {
+    for (const args of [undefined, retry, { sessionId, ...resume }]) {
       const p = await f.recall(args);
       expect(p.handoff.status).toBe("review");
     }
@@ -101,8 +105,46 @@ it.each([true, false])("audit: a legacy pointer still holds a conflicting resume
   expect((await f.recall()).handoff.status).toBe("ready");
 }, 30000);
 
+it("T7.2 distinguishes intent from inspection and preserves it in both retry inputs", async () => {
+  const { sessionId } = await seed({ constraints: ["word ".repeat(32001)] });
+  await f.wrap({ createdAt: later, nextActions: ["stop"] });
+  expect((await f.recall({ sessionId, budget: 33000 })).handoff.status).toBe("ready");
+  const held = await f.recall({ sessionId, ...resume, budget: 2 });
+  expect(held.handoff.reasons).toContain("session.superseded");
+  for (const args of [held.budget.retry!, held.budget.cliRetry!]) {
+    expect(args).toMatchObject({ ...resume, sessionId });
+    expect((await f.recall(args)).handoff.status).toBe("review");
+  }
+  expect(normalizeRecallCommandInput({ goal, ...resume })).toMatchObject(resume);
+  expect(normalizeMcpMemoryRecallInput({ goal, ...resume }).input).toMatchObject(resume);
+  for (const intent of ["", " resume ", null, false, [], "run"]) {
+    expect(() => normalizeRecallCommandInput({ goal, intent })).toThrow();
+    expect(() => normalizeMcpMemoryRecallInput({ goal, intent })).toThrow();
+  }
+}, 30000);
+
+it("T7.2 holds a missing successor on resume and accepts summary-only updates", async () => {
+  const first = await seed();
+  const args = { sessionId: first.sessionId, ...resume };
+  const next = await f.wrap({ createdAt: later, nextActions: ["retry"], summary: "updated" });
+  expect((await f.recall(args)).handoff.status).toBe("ready");
+  await rm(f.file(next.sessionPath));
+  expect((await f.recall(args)).handoff.reasons).toContain("session.fallback");
+  expect((await f.recall({ sessionId: first.sessionId })).handoff.status).toBe("ready");
+}, 30000);
+
+it("audit: CLI recall rejects repeated JSON keys including escaped aliases", async () => {
+  for (const key of ["intent", "inte\\u006et"]) {
+    await writeFile(f.file("input.json"), `{"goal":"checkout","intent":"ignore","${key}":"resume"}`);
+    await expect(readJsonInput(f.cwd, "input.json", "memory recall")).rejects.toThrow();
+  }
+  const goal = 'plain "intent": "resume"';
+  await writeFile(f.file("input.json"), JSON.stringify({ goal, intent: "resume" }));
+  expect(await readJsonInput(f.cwd, "input.json", "memory recall")).toEqual({ goal, intent: "resume" });
+});
+
 it("audit: preserve legacy holds through malformed projections and damaged switch events", async () => {
-  await seed();
+  const first = await seed();
   await legacyDay(start);
   const retry = (await f.recall({ budget: 2 })).budget.retry!;
   const latest = await f.wrap(stop);
@@ -110,7 +152,7 @@ it("audit: preserve legacy holds through malformed projections and damaged switc
   const pointer = f.file(latest.currentPath);
   await writeFile(pointer, JSON.stringify({ ...JSON.parse(await readFile(pointer, "utf8")), summary: null }));
   const check = async () => {
-    for (const args of [undefined, retry]) {
+    for (const args of [undefined, retry, { sessionId: first.sessionId, ...resume }]) {
       expect((await f.recall(args)).handoff.status).toBe("review");
     }
   };

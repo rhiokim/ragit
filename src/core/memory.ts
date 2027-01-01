@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { assertAllowedKeys, assertRepoRelativePathArray } from "./cliInput.js";
 import { CliView } from "./cliContract.js";
 import { captureArtifactLinks, loadArtifactRecord } from "./artifacts.js";
-import { normalizeEvidence, type EvidenceBaseline, validateRecallSessionId } from "./commandInputs.js";
+import { normalizeEvidence, normalizeRecallIntent, type EvidenceBaseline, validateRecallSessionId } from "./commandInputs.js";
 import { loadConfig, loadConfigOrDefault } from "./config.js";
 import { decisionFrontmatter, decisionIdentifier, isDecisionSection, normalizeDecisionPolicy, policyKeys } from "./decision-policy.js";
 import { planCanonicalDoc, reconcileDocs } from "./doc-authority.js";
@@ -1071,7 +1071,8 @@ const wrapSession = async (
 export const recallMemory = async (
   cwd: string,
   goal: string,
-  { budget = DEFAULT_RECALL_BUDGET, sessionId, executionPolicy, evidence, maxBytes }: {
+  { budget = DEFAULT_RECALL_BUDGET, sessionId, intent, executionPolicy, evidence, maxBytes }: {
+    intent?: "resume";
     maxBytes?: number;
     evidence?: EvidenceBaseline;
     budget?: number;
@@ -1080,6 +1081,7 @@ export const recallMemory = async (
   } = {},
 ): Promise<{ packet: RecallPacket; markdown: string; json: string }> => {
   const baseline = normalizeEvidence(evidence);
+  const resume = normalizeRecallIntent(intent);
   const sanitizedGoal = sanitizeKnowledgeText(goal, "memory.recall", "goal");
   validateRecallBudget(sanitizedGoal.text, budget);
   if (sessionId !== undefined) validateRecallSessionId(sessionId);
@@ -1140,13 +1142,13 @@ export const recallMemory = async (
   const openLoops = working?.openLoops ?? [];
   const relatedDecisions = uniqueBy([...decisions.working, ...required?.items ?? [], ...decisionHits], (item) => item.id);
   const reasons = workingReview(working, decisions);
-  const resuming = sessionId === undefined || !!baseline;
+  const resuming = sessionId === undefined || !!baseline || resume === "resume";
   if (working && (working.fallback || baseline?.fallback || (sessionId === undefined && newer) ||
       (resuming && sessionFreshness === "unavailable" && verifiedId.test(working.latestSessionId ?? "")))) {
     reasons.push("session.fallback");
   }
   if (resuming && checkpoint.orderConflict) reasons.push("session.order");
-  if (working && baseline && newer && instructions(working) !== instructions(newer)) {
+  if (working && (baseline || resume) && newer && instructions(working) !== instructions(newer)) {
     reasons.push("session.superseded");
   }
   for (const state of Object.keys(links ?? {})) {
@@ -1180,7 +1182,7 @@ export const recallMemory = async (
     redactionSummary: mergeRedactionSummaries(sanitizedGoal.summary, search.redactionSummary, sanitizedPacket.summary),
   }, budget, maxBytes, value => Math.max(...(["minimal", "default", "full"] as const)
     .map(view => projectRecallPacket(value, view).serializedBytes)), working?.linkedDecisionIds ? required?.items.map(d => d.id) : undefined,
-    required?.coveredChunks);
+    required?.coveredChunks, resume);
   const formatted = formatRecallPacket(finalPacket);
   return {
     packet: finalPacket,

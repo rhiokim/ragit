@@ -26,7 +26,13 @@ export interface EvidenceBaseline {
   fingerprint: string;
 }
 
+export const normalizeRecallIntent = (value: unknown): "resume" | undefined => {
+  if (value === undefined || value === "resume") return value;
+  throw new Error("recall.intent 값은 resume이어야 합니다.");
+};
+
 export interface RecallCommandInput {
+  intent?: "resume";
   maxBytes?: number;
   evidence?: EvidenceBaseline;
   goal: string;
@@ -153,10 +159,11 @@ export const normalizeEvidence = (value: unknown): EvidenceBaseline | undefined 
 
 export const normalizeRecallCommandInput = (value: unknown): RecallCommandInput => {
   const raw = asObject(value, "memory recall");
-  assertAllowedKeys(raw, ["goal", "sessionId", "budget", "maxBytes", "evidence"], "memory recall");
+  assertAllowedKeys(raw, ["goal", "sessionId", "intent", "budget", "maxBytes", "evidence"], "memory recall");
   assertNoControlCharacters(raw, "memory recall");
   return {
     goal: asTrimmedString(raw.goal, "recall.goal"),
+    intent: normalizeRecallIntent(raw.intent),
     maxBytes: asOptionalPositiveSafeInteger(raw.maxBytes, "recall.maxBytes"),
     evidence: normalizeEvidence(raw.evidence),
     sessionId: raw.sessionId === undefined ? undefined : validateRecallSessionId(raw.sessionId),
